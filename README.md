@@ -30,9 +30,9 @@
 > **0.5.30 RC — Windows x64 preview.** Cove is unsigned. It is not a production security certification; please report reproducible issues. Releases contain the portable executable and corresponding source.
 
 <p align="center">
-  <img src="docs/screenshots/01-now.png" alt="Cove's Now drawer: clock, task list and quick actions" width="100%">
+  <img src="docs/screenshots/02-focus-over-editor.png" alt="Cove's focus timer and quick actions over a sample VS Code workspace" width="100%">
 </p>
-<p align="center"><sub>Now — the day's essentials, only a click away.</sub></p>
+<p align="center"><sub>Stay focused without leaving your work.</sub></p>
 
 ## Built to be there, not everywhere
 
@@ -53,10 +53,6 @@ Keep Cove visible as a small island, open it when you need more, or use independ
 - Optional features stay intentional. You can leave clipboard history, Screen Time, and remote-service integrations disabled.
 
 ## Cove in action
-
-**Stay focused without leaving your work.**
-
-![Cove's focus timer above a sample VS Code workspace](docs/screenshots/02-focus-over-editor.png)
 
 **Keep related files within reach.**
 
