@@ -79,6 +79,8 @@ Keep Cove visible as a small island, open it when you need more, or use independ
 
 <sub>Actual Windows screenshots using a fictional sample workspace. Third-party music, artwork, lyrics and application marks shown for illustrative purposes belong to their respective rights holders and are not covered by Cove's software license.</sub>
 
+<sub>Media demonstration: <a href="https://www.youtube.com/watch?v=H736aOIHHO8">“Bad News”</a> by Stellar, Black Gryph0n and Baasik (recording ℗ 2026 Greater Boston Records). The screenshots show playback metadata, artwork and lyric display as examples of the user interface; no song audio is distributed with Cove or these silent launch films. Artwork and lyrics remain the property of their respective rights holders. No affiliation or endorsement is implied.</sub>
+
 ## Get Cove
 
 | Link | Purpose |
