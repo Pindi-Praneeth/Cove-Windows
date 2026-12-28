@@ -11,7 +11,7 @@
   <a href="https://github.com/Pindi-Praneeth/Cove-Windows/releases"><strong>Downloads &amp; releases</strong></a> ·
   <a href="docs/user-guide.md">Guide</a> ·
   <a href="https://github.com/Pindi-Praneeth/Cove-Windows/issues">Issues</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="CONTRIBUTING.md">Contribute</a> · <a href="#credits-and-license">Credits</a>
 </p>
 
 <p align="center">
@@ -19,8 +19,6 @@
   <a href="LICENSE"><img alt="GPL v3" src="https://img.shields.io/badge/license-GPL%20v3-64162d?style=flat-square"></a>
   <a href="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml"><img alt="Windows CI status" src="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml/badge.svg?branch=main"></a>
 </p>
-
-<p align="center"><sub>Independent GPL-3.0 derivative of <a href="https://github.com/Icetist/Astraeus">Astraeus by Icetist</a>.</sub></p>
 
 > **0.5.30 RC** · Unsigned Windows x64 preview. Source available; public download package pending.
 
