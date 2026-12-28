@@ -54,6 +54,12 @@ Keep Cove visible as a small island, open it when you need more, or use independ
 
 ## Cove in action
 
+**Music and synced lyrics, right on the island.**
+
+![Cove media player with playback controls, artwork and synchronized lyrics](docs/screenshots/09-media-player.png)
+
+![Compact island showing the active lyric line](docs/screenshots/10-island-lyrics.png)
+
 **Keep related files within reach.**
 
 ![A Shelf collection holding three sample project documents](docs/screenshots/03-shelf-collection.png)
@@ -64,11 +70,19 @@ Keep Cove visible as a small island, open it when you need more, or use independ
 | **Find — quick commands** | **Scenes — work routines** |
 | ![Find command palette](docs/screenshots/05-find.png) | ![Deep work scene configuration](docs/screenshots/07-scenes.png) |
 
+**Control your devices and see how your system is doing.**
+
+| Bluetooth device orbit | Per-app audio mixer |
+| :---: | :---: |
+| ![Bluetooth device orbit and connection controls](docs/screenshots/11-bluetooth.png) | ![Audio mixer with application-level volume sliders](docs/screenshots/12-audio-mixer.png) |
+
+![Dashboard overview with system trends, task progress and focus](docs/screenshots/13-dashboard.png)
+
 **Make Cove yours.**
 
 ![Cove's built-in theme picker](docs/screenshots/06-themes.png)
 
-<sub>Actual Windows screenshots using a fictional sample workspace.</sub>
+<sub>Actual Windows screenshots using a fictional sample workspace. Third-party music, artwork, lyrics and application marks shown for illustrative purposes belong to their respective rights holders and are not covered by Cove's software license.</sub>
 
 ## Get Cove
 
