@@ -4,6 +4,7 @@
 #include "cove_landscape.h"
 #include "now_tasks_layout.h"
 #include "calendar_layout.h"
+#include "weather_credit.h"
 #include "cove.h"
 #include "glyphs.h"
 #include "cove_logic.h"
@@ -575,7 +576,9 @@ static void Today(PageCtx &p) {
         range = !range;
     if (Chip(p, 54, Rect(a.left + switchW + 7, a.bottom - 34, detailW, 30), detailW < 111 ? L"Details" : L"Calendar details"))
         m.OpenCal();
-    if (Chip(p, 55, Rect(a.right - detailW, a.bottom - 34, detailW, 30),
+    if (m.wx.valid)
+        weather_credit::Link(p.ui, Ui::Id("cv.today.weather.credit"), Rect(a.right-detailW, a.bottom-17, detailW, 13), t.accentHi, true, 10.f, Align::Center);
+    if (Chip(p, 55, Rect(a.right - detailW, a.bottom - 34, detailW, m.wx.valid ? 17.f : 30.f),
              m.wx.valid ? fmt::Temp(m.wx.tempC, m.fahr != 0) + L"  Forecast" : L"Weather")) {
         if (m.wx.valid)
             Forecast(m);

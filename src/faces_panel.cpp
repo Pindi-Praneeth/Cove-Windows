@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "faces.h"
+#include "weather_credit.h"
 #include "page_sheet.h"
 #include "faces_state.h"
 #include "feeds.h"
@@ -1056,6 +1057,7 @@ void Panel(Ui& ui, const Theme& t, int kind, const D2D1_RECT_F& r, const Host& h
         }
         MarketRows(c, t, r, y, marketRows);
     } else if (key.rfind("wx.", 0) == 0 || key == "clock.wx" || key == "clock.today") {
+        if (h.wxValid) weather_credit::Link(ui, Ui::Id("fc.weather.credit"), Rect(r.left+170, y+46, (std::max)(0.f, Width(r)-170),14), t.accentHi, true, 10.f);
         Forecast(c, t, r, y, h);
     } else if (key.rfind("sport.", 0) == 0) {
         Games(ui, t, r, y, h, key == "sport.scores");

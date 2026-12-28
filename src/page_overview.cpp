@@ -11,6 +11,7 @@
 #include "page_sheet.h"
 #include "now_media_layout.h"
 #include "pages.h"
+#include "weather_credit.h"
 
 namespace {
 
@@ -127,7 +128,9 @@ void WxCard(PageCtx& p, const D2D1_RECT_F& r) {
     const Theme& t = p.shell;
     const sys::Wx& wx = p.m.wx;
     w::Card(ui, t, r);
-    Ui::Hit open = ui.Button(Ui::Id("ov.wx"), r); // the card opens the calendar
+    const bool attributed=p.m.WeatherOn() && wx.valid;
+    if (attributed) weather_credit::Link(ui, Ui::Id("ov.weather.credit"), Rect(r.left+12,r.bottom-16,Width(r)-24,14), t.accentHi, !arranging,10.f,Align::Right);
+    Ui::Hit open = ui.Button(Ui::Id("ov.wx"), attributed ? D2D1_RECT_F{r.left,r.top,r.right,r.bottom-16} : r); // the card opens the calendar
     float lift = ui.Smooth(Ui::Id("ov.wx", 1), open.hover ? 1.0f : 0, 14);
     if (lift > 0.01f) c.Stroke(r, 22, t.accent.Alpha(0.30f * lift), 1.5f);
     if (open.clicked) p.m.OpenCal();
@@ -145,10 +148,10 @@ void WxCard(PageCtx& p, const D2D1_RECT_F& r) {
             c.Text(p.m.WeatherOn() ? L"Fetching weather…" : L"Weather is off", Rect(r.left + 18, r.top + 118, 160, 18), Weight::Light, 12, t.textDim);
         return;
     }
-    if (Height(r) < kWxFullH) { // a short card, the sidebar's: the icon and the sky on one line, the temperature sized to what's left under them
+    if (Height(r) < kWxFullH+16) { // a short card, the sidebar's: the icon and the sky on one line, the temperature sized to what's left under them
         c.Icon(fmt::WxIcon(wx.code, wx.isDay), {r.left + 28, r.top + 28}, 24, t.accent, true);
         c.Text(fmt::WxText(wx.code), Rect(r.left + 48, r.top + 19, Width(r) - 62, 18), Weight::Regular, 12.5f, t.textDim);
-        float room = Height(r) - kWxTopLine - 6, fs = (std::min)(52.0f, room * 0.82f);
+        float room = (std::max)(1.f,Height(r) - kWxTopLine - 22), fs = (std::min)(52.0f, room * 0.82f);
         c.Text(fmt::Temp(wx.tempC, (p.m.fahr != 0)), Rect(r.left + 14, r.top + kWxTopLine, Width(r) - 24, room), Weight::Thin, fs, t.text);
         return;
     }

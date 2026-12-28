@@ -165,6 +165,10 @@ try {
         Set-Content -LiteralPath (Join-Path $portable 'START HERE.txt') -Encoding utf8
     if (@(Get-ChildItem -LiteralPath $portable -Recurse -File -Filter '*.exe').Count -ne 1) { throw 'Portable package must contain exactly one executable.' }
     Compress-Archive -Path (Join-Path $portable '*') -DestinationPath $zip
+    $installerZip = Join-Path $output "$prefix-installer.zip"
+    @("Cove $version - optional per-user PowerShell installer", "Extract the complete archive into a fresh writable folder. Exit old Cove using its tray menu.", "Run Install.ps1 in PowerShell from this folder; use -Destination to select a new folder. Existing installations are never overwritten.", "Or launch Cove.exe directly as a portable application. Keep Windows security enabled.", "Matching source: https://github.com/Pindi-Praneeth/Cove-Windows/commit/$commit") |
+        Set-Content -LiteralPath (Join-Path $stage 'START HERE.txt') -Encoding utf8
+    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $installerZip
     $sourceZip = Join-Path $output "$prefix-source.zip"
     & git archive --format=zip --output=$sourceZip HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Matching source archive failed.' }

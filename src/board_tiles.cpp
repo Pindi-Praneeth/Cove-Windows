@@ -8,6 +8,7 @@
 #include "anim.h"
 #include "glyphs.h"
 #include "pages.h"
+#include "weather_credit.h"
 
 namespace {
 
@@ -75,7 +76,13 @@ void Board::DrawTile(const Model::BoardTile& tile, const D2D1_RECT_F& r, int ind
     switch (tile.kind) {
     case Model::kBdClock: TileClock(r, k); break;
     case Model::kBdCalendar: TileCalendar(r, k); break;
-    case Model::kBdWeather: TileWeather(r, k); break;
+    case Model::kBdWeather:
+        if (model.WeatherOn() && model.wx.valid) {
+            D2D1_RECT_F content=r; content.bottom-=16.f*k;
+            weather_credit::Link(ui, Ui::Id("bd.weather.credit", index), Rect(r.left+8*k, r.bottom-16*k, Width(r)-16*k,14*k), t.accentHi, true, 10.f*k, Align::Right);
+            TileWeather(content, k);
+        } else TileWeather(r,k);
+        break;
     case Model::kBdMedia: TileMedia(r, k); break;
     case Model::kBdLyrics: TileLyrics(r, k); break;
     case Model::kBdCpu:

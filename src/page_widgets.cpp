@@ -13,6 +13,7 @@
 #include "glyphs.h"
 #include "history.h"
 #include "page_sheet.h"
+#include "weather_credit.h"
 
 using namespace sheet;
 
@@ -111,7 +112,9 @@ std::vector<Cell> Pack(const std::vector<int>& order, const Model& m, int cols, 
 
 void DrawFace(Canvas& c, const Theme& t, int kind, const D2D1_RECT_F& r, const faces::Host& host) {
     c.PushClip(r);
-    faces::Draw(c, t, kind, 2, r, host);
+    D2D1_RECT_F content=r;
+    if (host.wxValid && weather_credit::Face(faces::Info(kind).key)) content.bottom -= 16;
+    faces::Draw(c, t, kind, 2, content, host);
     c.PopClip();
 }
 
@@ -324,6 +327,11 @@ void Board(PageCtx& p, const D2D1_RECT_F& view, const faces::Host& host, bool ed
         int size = SizeOf(m, kind);
         w::Card(ui, t, r, kRadius);
         DrawFace(c, t, kind, r, host);
+        if (host.wxValid && weather_credit::Face(f.key)) {
+            const D2D1_RECT_F credit=Rect(r.left+10,r.bottom-17,Width(r)-20,14);
+            const bool visible=credit.top>=tiles.top && credit.bottom<=tiles.bottom && credit.left>=tiles.left && credit.right<=tiles.right;
+            weather_credit::Link(ui, Ui::Id("wg.weather.credit",kind), credit, t.accentHi, !editing && visible, 10.f, Align::Right);
+        }
         if (!editing) {
             D2D1_RECT_F cardHit{(std::max)(r.left,tiles.left),(std::max)(r.top,tiles.top),(std::min)(r.right,tiles.right),(std::min)(r.bottom,tiles.bottom)};
             Ui::Hit h = ui.Button(Ui::Id("wg.card", kind), cardHit);

@@ -20,7 +20,7 @@
   <a href="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml"><img alt="Windows CI status" src="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml/badge.svg?branch=main"></a>
 </p>
 
-> **0.5.30 RC** · Unsigned Windows x64 preview. Source available; public download package pending.
+> **0.5.31 RC** · Unsigned Windows x64 preview. Release candidate verification in progress; public download package pending.
 
 <p align="center">
   <img src="docs/screenshots/02-focus-over-editor.png" alt="Cove's focus timer and quick actions over a sample VS Code workspace" width="100%">
@@ -86,7 +86,7 @@ Keep Cove visible as a small island, open it when you need more, or use independ
 | [Releases](https://github.com/Pindi-Praneeth/Cove-Windows/releases) | Portable download, source archive, checksums and release notes |
 | [Windows CI](https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml) | Build and regression verification |
 | [Release verification](docs/release-verification.md) | Exact release evidence and limitations |
-| [Candidate changelog](CHANGELOG-0.5.30.md) | Versioned changes for this candidate |
+| [Candidate changelog](CHANGELOG-0.5.31.md) | Versioned changes for this candidate |
 
 Cove is built for **Windows 11 x64**. A release candidate is unsigned until explicitly documented otherwise. Download from the official repository, verify the published SHA-256 checksum and keep your previous version for rollback. Do not disable Windows security features.
 

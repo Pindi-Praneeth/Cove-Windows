@@ -20,6 +20,7 @@
 #include "shelf_capture_fx.h"
 #include "pages.h"
 #include "sys.h"
+#include "weather_credit.h"
 
 namespace {
 
@@ -383,6 +384,14 @@ LRESULT DeskPill::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         input.mouse = {GET_X_LPARAM(lp) / scale + windowView.x, GET_Y_LPARAM(lp) / scale + windowView.y};
         input.released = true;
         Poke();
+        if (!Editing() && !leaving && was && drawnOnce) {
+            const auto from=ToLocal(drawnPose,input.pressPos), to=ToLocal(drawnPose,input.mouse);
+            const float k=TypeScale(drawnPose.thick), cy=drawnPose.thick/2;
+            for(const Placed& it:placed) if(it.kind==Model::kWWeather&&!it.idle&&!it.text.empty()){
+                const auto source=Rect(it.x+20*k,cy+1*k,(std::max)(0.f,it.w-20*k),12*k);
+                if(Inside(source,from)&&Inside(source,to)){weather_credit::Open();quickDown=0;return 0;}
+            }
+        }
         if (!Editing() && was && peekRoom) {
             if (!hot) SetTimer(hwnd, kPeekClose, (UINT)(std::max)(1, model.cfg.closeMs), nullptr);
             if (quickDown) {
@@ -992,6 +1001,8 @@ float DeskPill::ItemW(int kind, const std::wstring& text, int icon, bool idle, f
     if (kind == Model::kDMark) return 23 * k;
     if (!idle && kind == Model::kDCover) return thick - kArtInset;
     if (!idle && kind == Model::kDBars) return (kBarStep * (kBarCount - 1) + kBarW) * k;
+    if (!idle && kind == Model::kWWeather && !text.empty())
+        return 20*k + (std::max)(canvas->Measure(text,Weight::Medium,11.5f*k),canvas->Measure(weather_credit::kLabel,Weight::Medium,9.5f*k)) + 2;
     return (icon ? 15 * k + (text.empty() ? 0 : 5 * k) : 0) + (text.empty() ? 0 : canvas->Measure(text, Weight::Medium, 11.5f * k));
 }
 
@@ -1553,6 +1564,15 @@ void DeskPill::DrawPill(const Theme& t, const Pose& p, float alpha, float dt) {
                 c.Icon(it.icon, {x + is / 2, y}, is, lit.Alpha(a), true);
             }
             tx += is + 5 * k;
+        }
+        if(it.kind==Model::kWWeather&&!it.idle&&!it.text.empty()){
+            const float room=(std::max)(0.f,x+it.w-tx);
+            c.Text(it.text,Rect(tx,y-12*k,room,13*k),Weight::Medium,10.5f*k,ink.Alpha(a));
+            const auto source=Rect(tx,y+1*k,room,12*k);
+            c.Text(weather_credit::kLabel,source,Weight::Medium,9.5f*k,lit.Alpha(a));
+            const float line=(std::min)(room,c.Measure(weather_credit::kLabel,Weight::Medium,9.5f*k));
+            c.Line({tx,source.bottom-1},{tx+line,source.bottom-1},lit.Alpha(a*.7f),.8f,false);
+            return;
         }
         float textSize=it.kind==Model::kDLyrics?size*model.islandLyricScale/100.f:size;
         float room=std::max(0.f,x+it.w-tx+(it.kind==Model::kDLyrics?-2.f:2.f));

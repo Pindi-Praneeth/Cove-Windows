@@ -2359,11 +2359,14 @@ int AcceptanceRenderChecks(M& m){
         rt->BeginDraw();rt->Clear(Color::Rgb(0x101010).D2D());
         ui.Begin(c,Input{},.016f,2.);
         PageCtx p{ui,m,t,t,nullptr,nullptr,1,{10,50,410,220}};
+        ui.Listen(true);
         cove::Landscape(p,p.area);
         sheet::ScanBtn(ui,t,"fixture.scan",Rect(12,10,112,30),false,true,glyph::Restart,L"Scan",L"Scanning…",false);
         sheet::ScanBtn(ui,t,"fixture.scanning",Rect(135,10,112,30),true,true,glyph::Restart,L"Scan",L"Scanning…",false);
         ui.End();HR(rt->EndDraw());m.wx=old;
-        for(const wchar_t* text:{L"Scan",L"Scanning…"}){
+        CHECK(std::any_of(c.Words().begin(),c.Words().end(),[](const auto& word){return word.text==L"Open-Meteo";}));
+        CHECK(std::any_of(ui.Items().begin(),ui.Items().end(),[](const auto& item){return item.id==Ui::Id("cv.weather.credit")&&item.name.find(L"Open-Meteo")!=std::wstring::npos;}));
+        for(const wchar_t* text:{L"Scan",L"Scanning…",L"Open-Meteo"}){
             auto word=std::find_if(c.Words().begin(),c.Words().end(),[&](const auto& item){return item.text==text;});
             CHECK(word!=c.Words().end());
             auto* f=gfx::TextFmt(Weight::Medium,13,Align::Left);CHECK(f);

@@ -14,6 +14,7 @@
 #include "stageprefs.h"
 #include "tray.h"
 #include "version.h"
+#include "weather_credit.h"
 
 using namespace sheet;
 
@@ -453,7 +454,7 @@ void Weather(PageCtx& p, const D2D1_RECT_F& r, bool live) { // a city typed in, 
                         : city.empty() ? (m.cfg.weather?L"IP-API location lookup uses unencrypted HTTP":L"Weather is off until you enter a city")
                                        : L"City and forecast requested via HTTPS";
     Note(c, t, whole, in.top + 40, note);
-    Note(c, t, whole, in.top + 58, L"Forecasts and city search by Open-Meteo");
+    weather_credit::Link(ui, Ui::Id("set.weather.credit"), Rect(whole.left, in.top+58, Width(whole), 16), t.accentHi, live, 10.f, Align::Left, L"Forecasts and city search by Open-Meteo");
 }
 
 void ShelfIntake(PageCtx& p, const D2D1_RECT_F& r, bool live) { // what the shelf takes in, and whether it outlasts a restart
