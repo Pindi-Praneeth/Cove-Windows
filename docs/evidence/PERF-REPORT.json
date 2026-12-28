@@ -1,0 +1,83 @@
+{
+  "environment": "Windows CI VM; isolated pinned island, same runner for short comparison; no real integrations",
+  "cpu": {
+    "Name": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "NumberOfCores": 1,
+    "NumberOfLogicalProcessors": 2
+  },
+  "os": "Microsoft Windows NT 10.0.20348.0",
+  "logical_processors": 2,
+  "previous_044_short": {
+    "fixture": "--verify-idle-perf",
+    "warmup_seconds": 24,
+    "sampled_seconds": 6.044,
+    "samples": 7,
+    "process_cpu_seconds_delta": 0.0,
+    "single_logical_core_equivalent_percent": 0.0,
+    "peak_one_second_core_percent": 0.0,
+    "working_set_mib_start": 1.27,
+    "working_set_mib_end": 3.14,
+    "working_set_mib_peak": 3.14,
+    "private_committed_mib_start": 11.75,
+    "private_committed_mib_end": 11.69,
+    "private_committed_mib_peak": 11.75,
+    "handles_start": 412,
+    "handles_end": 406,
+    "handles_peak": 412.0,
+    "render_counters_from_launch": null,
+    "gpu": "not measured on hosted virtual runner",
+    "natural_exit_code": 0
+  },
+  "current_050_short": {
+    "fixture": "--verify-idle-perf",
+    "warmup_seconds": 24,
+    "sampled_seconds": 6.037,
+    "samples": 7,
+    "process_cpu_seconds_delta": 0.0,
+    "single_logical_core_equivalent_percent": 0.0,
+    "peak_one_second_core_percent": 0.0,
+    "working_set_mib_start": 1.28,
+    "working_set_mib_end": 1.52,
+    "working_set_mib_peak": 1.52,
+    "private_committed_mib_start": 10.05,
+    "private_committed_mib_end": 10.03,
+    "private_committed_mib_peak": 10.05,
+    "handles_start": 430,
+    "handles_end": 430,
+    "handles_peak": 430.0,
+    "render_counters_from_launch": {
+      "drawer_presents": 0,
+      "pill_presents": 4,
+      "host_second_ticks": 38
+    },
+    "gpu": "not measured on hosted virtual runner",
+    "natural_exit_code": 0
+  },
+  "current_050_five_minute": {
+    "fixture": "--verify-idle-perf-long",
+    "warmup_seconds": 24,
+    "sampled_seconds": 300.101,
+    "samples": 299,
+    "process_cpu_seconds_delta": 0.0,
+    "single_logical_core_equivalent_percent": 0.0,
+    "peak_one_second_core_percent": 0.0,
+    "working_set_mib_start": 1.27,
+    "working_set_mib_end": 9.05,
+    "working_set_mib_peak": 9.18,
+    "private_committed_mib_start": 9.98,
+    "private_committed_mib_end": 11.91,
+    "private_committed_mib_peak": 11.91,
+    "handles_start": 430,
+    "handles_end": 416,
+    "handles_peak": 430.0,
+    "render_counters_from_launch": {
+      "drawer_presents": 0,
+      "pill_presents": 8,
+      "host_second_ticks": 330
+    },
+    "gpu": "not measured on hosted virtual runner",
+    "natural_exit_code": 0
+  },
+  "comparison": "Matched runner and six-second measurement of verified 0.4.4 vs 0.5.0; variation and warmup remain; not physical hardware",
+  "limitations": "Render counts are from launch including warmup, host second ticks are not all timer wakes; GPU, physical frame pacing and battery draw are not measured."
+}

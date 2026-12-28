@@ -1,0 +1,2 @@
+# Development summary
+Cove is an independently maintained derivative of Astraeus 2.10.0 by Icetist. The six-destination navigation, contextual island, local Shelf and workspace improvements, independent widget placement, release branding and regression fixes are described in [0.5.28](CHANGELOG-0.5.28.md), [0.5.29](CHANGELOG-0.5.29.md) and [0.5.30](CHANGELOG-0.5.30.md). This public snapshot preserves the verified runtime and build inputs; experimental private branches are retained separately.

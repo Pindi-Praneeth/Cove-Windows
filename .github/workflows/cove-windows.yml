@@ -1,0 +1,30 @@
+name: Cove Windows CI
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: cove-windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-test-package:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build, check and package
+        shell: pwsh
+        run: ./tests/ci.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP "cove-artifacts")
+      - name: Save verification artifacts
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Cove-Windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cove-artifacts/*
+          if-no-files-found: error
+          retention-days: 7

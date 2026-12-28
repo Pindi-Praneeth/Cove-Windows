@@ -1,0 +1,50 @@
+#include <winver.h>
+#include "..\\src\\version.h"
+
+#include "..\\src\\app_icon_ids.h"
+
+IDI_COVE_APP_BLACK ICON "app.ico"
+IDI_COVE_APP_WHITE ICON "app-white.ico"
+IDI_COVE_TRAY_DARK_TASKBAR ICON "tray-dark.ico"
+IDI_COVE_TRAY_LIGHT_TASKBAR ICON "tray-light.ico"
+1 24 "app.manifest" // application manifest: runs as the user, per-monitor dpi
+
+201 RCDATA "fonts\\Outfit-200.ttf"
+202 RCDATA "fonts\\Outfit-300.ttf"
+203 RCDATA "fonts\\Outfit-400.ttf"
+204 RCDATA "fonts\\Outfit-500.ttf"
+205 RCDATA "fonts\\Outfit-600.ttf"
+206 RCDATA "fonts\\SymbolsOutline.ttf"
+207 RCDATA "fonts\\SymbolsFilled.ttf"
+208 RCDATA "fonts\\Nunito-800.ttf"
+209 RCDATA ".github\\release-notes.md" // this version's notes: what's new, shown once after an update
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION APP_VER_MAJOR,APP_VER_MINOR,APP_VER_PATCH,0
+PRODUCTVERSION APP_VER_MAJOR,APP_VER_MINOR,APP_VER_PATCH,0
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Cove project"
+            VALUE "FileDescription", "Cove"
+            VALUE "InternalName", "Cove"
+            VALUE "OriginalFilename", "Cove.exe"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Icetist"
+            VALUE "ProductName", "Cove"
+            VALUE "Comments", "Cove desktop utility, based on Astraeus by Icetist"
+            VALUE "FileVersion", APP_VER_STR
+            VALUE "ProductVersion", APP_VER_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

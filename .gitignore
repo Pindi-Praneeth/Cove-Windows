@@ -1,0 +1,17 @@
+build/
+build.cmd
+*.obj
+*.res
+*.exe
+*.log
+*.ini
+src/igdb_keys.h
+
+release/
+ci-artifacts/
+.env
+.env.*
+*.pfx
+*.p12
+*.pem
+*.key

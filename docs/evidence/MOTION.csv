@@ -1,0 +1,13 @@
+phase,metric,count,p50,p95,p99,max
+island_hide,frame_interval_ms,59,31.0566,31.475,31.5923,31.5923
+island_hide,submission_ms,63,30.616,31.154,31.3752,31.3752
+island_hide,step_percent_points,63,3.32949,20.6274,25.4685,25.4685
+notification_peek,frame_interval_ms,147,15.6869,20.6028,141.952,147.144
+notification_peek,submission_ms,152,0.0878,0.1364,0.3046,0.404
+notification_peek,step_dip,152,0.604099,9.64848,23.1753,23.1753
+drawer_reversal,frame_interval_ms,150,15.6787,20.8392,32.6338,38.4949
+drawer_reversal,submission_ms,155,0.0942,0.1288,0.1495,0.1538
+drawer_reversal,step_dip,155,5.12167,28.125,54,54
+retraction,frame_interval_ms,260,15.6157,16.5375,17.0478,17.3547
+retraction,submission_ms,270,0.0966,0.2996,0.3755,0.6094
+retraction,step_dip,270,2.1853,28.125,28.125,28.125

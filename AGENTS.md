@@ -1,0 +1,2 @@
+# Cove contributor conventions
+Preserve upstream attribution and the GPL-3.0 license. Work in a branch, use synthetic or sanitized inputs, and never test destructive Windows actions on real user data. Prefer small regression-tested changes, respect accessibility and motion preferences, avoid new background polling, and verify native Windows behavior. Run the pinned Windows workflow and the 300-second idle fixture before release; do not include credentials or personal files in issues, logs, or screenshots.
