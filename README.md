@@ -76,6 +76,8 @@ Keep Cove visible as a small island, open it when you need more, or use independ
 | :---: | :---: |
 | ![Bluetooth device orbit and connection controls](docs/screenshots/11-bluetooth.png) | ![Audio mixer with application-level volume sliders](docs/screenshots/12-audio-mixer.png) |
 
+![Wi-Fi signal map with one network name redacted](docs/screenshots/14-wifi-redacted.png)
+
 ![Dashboard overview with system trends, task progress and focus](docs/screenshots/13-dashboard.png)
 
 **Make Cove yours.**
