@@ -151,7 +151,7 @@ inline void Landscape(PageCtx &p, D2D1_RECT_F r) {
         bool detail = w >= 405;
         auto info = detail ? std::wstring(fmt::WxText(code)) + L"  " + temp : temp;
         float maxW = .42f * w;
-        float labelW = std::min(maxW, std::max(c.Measure(info, Weight::Medium, 13) + 44, c.Measure(weather_credit::kLabel, Weight::Medium, 10.f) + 39.f));
+        float labelW = std::min(maxW, std::max(c.Measure(info, Weight::Medium, 13) + 44, c.Measure(weather_credit::kLabel, Weight::Medium, 10.f) + 45.f));
         auto box = Rect(r.right - labelW - 13, r.bottom - 44, labelW, 30);
         dateRoom = box.left - left - 8;
         if (!theme::Contrast())
@@ -165,8 +165,8 @@ inline void Landscape(PageCtx &p, D2D1_RECT_F r) {
         }
         c.Icon(fmt::WxIcon(code, wx.isDay), center, 18, ink);
         if (icon.degrees != 0) c.Target()->SetTransform(prior);
-        c.Text(info, Rect(box.left + 31, box.top, labelW - 39, 17), Weight::Medium, 12, ink);
-        weather_credit::Link(p.ui, Ui::Id("cv.weather.credit"), Rect(box.left + 31, box.top + 17, labelW - 39, 13), ink, true, 10.f);
+        c.Text(info, Rect(box.left + 31, box.top, labelW - 39, 16), Weight::Medium, 12, ink);
+        weather_credit::Link(p.ui, Ui::Id("cv.weather.credit"), Rect(box.left + 31, box.top + 16, labelW - 39, 14), ink, true, 10.f);
     }
     if (c.Measure(date, Weight::Regular, 14) > dateRoom)
         GetDateFormatW(LOCALE_USER_DEFAULT, 0, &st, L"ddd, MMM d", date, 84);

@@ -2369,7 +2369,8 @@ int AcceptanceRenderChecks(M& m){
         for(const wchar_t* text:{L"Scan",L"Scanning…",L"Open-Meteo"}){
             auto word=std::find_if(c.Words().begin(),c.Words().end(),[&](const auto& item){return item.text==text;});
             CHECK(word!=c.Words().end());
-            auto* f=gfx::TextFmt(Weight::Medium,13,Align::Left);CHECK(f);
+            const float renderedSize=wcscmp(text,L"Open-Meteo")==0?10.f:13.f;
+            auto* f=gfx::TextFmt(Weight::Medium,renderedSize,Align::Left);CHECK(f);
             ComPtr<IDWriteTextLayout> layout;
             HR(gfx::DWrite()->CreateTextLayout(text,static_cast<UINT32>(wcslen(text)),f,Width(word->r),Height(word->r),&layout));
             DWRITE_LINE_METRICS line{};UINT32 count=0;
