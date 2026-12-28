@@ -20,7 +20,7 @@
   <a href="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml"><img alt="Windows CI status" src="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml/badge.svg?branch=main"></a>
 </p>
 
-> **0.5.31 RC** · Unsigned Windows x64 preview. Release candidate verification in progress; public download package pending.
+> **0.5.31 RC is available.** [Download the Windows preview](https://github.com/Pindi-Praneeth/Cove-Windows/releases/tag/v0.5.31-rc) · unsigned x64 build, optional per-user installer, matching source and verified checksums.
 
 <p align="center">
   <img src="docs/screenshots/02-focus-over-editor.png" alt="Cove's focus timer and quick actions over a sample VS Code workspace" width="100%">
@@ -83,9 +83,9 @@ Keep Cove visible as a small island, open it when you need more, or use independ
 
 | Link | Purpose |
 | --- | --- |
-| [Releases](https://github.com/Pindi-Praneeth/Cove-Windows/releases) | Portable download, source archive, checksums and release notes |
+| [0.5.31 RC downloads](https://github.com/Pindi-Praneeth/Cove-Windows/releases/tag/v0.5.31-rc) | Portable ZIP, optional installer ZIP, source archive, checksums and release notes |
 | [Windows CI](https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml) | Build and regression verification |
-| [Release verification](docs/release-verification.md) | Exact release evidence and limitations |
+| [0.5.31 RC validation and performance reports](https://github.com/Pindi-Praneeth/Cove-Windows/releases/tag/v0.5.31-rc) | Exact release evidence and limitations; [0.5.30 RC baseline](docs/release-verification.md) |
 | [Candidate changelog](CHANGELOG-0.5.31.md) | Versioned changes for this candidate |
 
 Cove is built for **Windows 11 x64**. A release candidate is unsigned until explicitly documented otherwise. Download from the official repository, verify the published SHA-256 checksum and keep your previous version for rollback. Do not disable Windows security features.
@@ -107,7 +107,7 @@ Weather, lyrics, linked calendar feeds and network diagnostics may contact the r
 
 Cove is native **C++20 / Win32** using Direct2D, DirectWrite, Direct3D/DXGI and Windows Composition. It is not an Electron wrapper. Expensive work is kept away from interactive rendering where practical, and motion respects the configured accessibility preferences.
 
-**Measured 0.5.30 RC:** 300.101 seconds in a controlled Windows CI idle fixture; 0.0 measured process CPU seconds and 11.91 MiB peak private committed memory. Not a claim about laptop battery life, GPU use or active media performance. [Verification evidence](docs/release-verification.md).
+**Measured 0.5.31 RC:** 300.005 seconds in a controlled hosted Windows CI idle fixture; 0.0 measured process CPU seconds and 11.96 MiB peak private committed memory (9.49 MiB peak working set). Production build, native regressions, window/Shelf/timer and installer checks passed. Not a claim about laptop battery life, GPU use, active media performance or physical device integration. [Release evidence](https://github.com/Pindi-Praneeth/Cove-Windows/releases/tag/v0.5.31-rc).
 
 ### Build from source
 
