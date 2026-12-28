@@ -5,29 +5,24 @@
   </picture>
 </p>
 
-<h1 align="center">Cove</h1>
-<p align="center"><strong>Your desktop essentials, one island away.</strong></p>
-<p align="center">An independently maintained GPL-3.0 derivative of <a href="https://github.com/Icetist/Astraeus">Astraeus by Icetist</a>, with the original platform foundation and Cove-specific workflows.</p>
-<p align="center">
-  A compact native Windows utility for music, focus, your day, and the things you collect.<br>
-  Built to stay out of the way until you need it.
-</p>
+<p align="center"><strong>Music, focus, tasks and everything you collect. One island for Windows.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/Pindi-Praneeth/Cove-Windows/releases"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-11%20x64-64162d?style=flat-square"></a>
-  <a href="#built-for-windows"><img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-201b20?style=flat-square"></a>
-  <a href="LICENSE"><img alt="GPL v3" src="https://img.shields.io/badge/license-GPL%20v3-64162d?style=flat-square"></a>
-  <a href="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml"><img alt="Windows CI" src="https://img.shields.io/badge/build-Windows%20CI-201b20?style=flat-square"></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/Pindi-Praneeth/Cove-Windows/releases"><strong>Releases &amp; downloads</strong></a> ·
-  <a href="docs/user-guide.md">User guide</a> ·
+  <a href="https://github.com/Pindi-Praneeth/Cove-Windows/releases"><strong>Downloads &amp; releases</strong></a> ·
+  <a href="docs/user-guide.md">Guide</a> ·
   <a href="https://github.com/Pindi-Praneeth/Cove-Windows/issues">Issues</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-> **0.5.30 RC — Windows x64 preview.** Cove is unsigned. It is not a production security certification; please report reproducible issues. Releases contain the portable executable and corresponding source.
+<p align="center">
+  <a href="https://github.com/Pindi-Praneeth/Cove-Windows/releases"><img alt="Windows 11 x64" src="https://img.shields.io/badge/Windows-11%20x64-64162d?style=flat-square"></a>
+  <a href="LICENSE"><img alt="GPL v3" src="https://img.shields.io/badge/license-GPL%20v3-64162d?style=flat-square"></a>
+  <a href="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml"><img alt="Windows CI status" src="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml/badge.svg?branch=main"></a>
+</p>
+
+<p align="center"><sub>Independent GPL-3.0 derivative of <a href="https://github.com/Icetist/Astraeus">Astraeus by Icetist</a>.</sub></p>
+
+> **0.5.30 RC** · Unsigned Windows x64 preview. Source available; public download package pending.
 
 <p align="center">
   <img src="docs/screenshots/02-focus-over-editor.png" alt="Cove's focus timer and quick actions over a sample VS Code workspace" width="100%">
