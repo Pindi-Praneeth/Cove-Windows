@@ -19,6 +19,7 @@
 #include "config.h"
 #include "cove.h"
 #include "drawer.h"
+#include "find_shortcut.h"
 #include "faces_state.h"
 #include "gfx.h"
 #include "model.h"
@@ -37,6 +38,7 @@ constexpr UINT kTrayId = 1;
 constexpr int kAlarmRingTicks = 120, kAlarmBellEvery = 3; // a ringing alarm's bell: every 3 s for two minutes, then it waits quietly
 constexpr int kDrinkRetrySec = 60; // a water reminder with nowhere to show: tried again this much later
 constexpr int kHotId = 1; // the open-the-panel shortcut
+constexpr int kFindHotId = 3;
 constexpr int kQuickShelfHotId = 2; // opt-in; distinct from mixer/rail keys
 constexpr UINT_PTR kSecTimer = 1;
 constexpr const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"; // per-user autostart
@@ -77,6 +79,7 @@ struct App {
     UINT trayDpi=0;
     bool trayOn = false; // the shell took the icon; early at sign-in it may not be there yet
     bool appbar = false; // registered for fullscreen notices
+    cove::FindShortcut findKey;
     int quickShelfBound = -1; // no repeated registrations when another app holds a shortcut
     HANDLE mutex = nullptr; // single instance guard
     sys::Updater updater;
@@ -263,7 +266,7 @@ void UpdateTray(bool add){
     if(add){
         nid.uFlags|=NIF_MESSAGE|NIF_TIP;
         nid.uCallbackMessage=WM_APP_TRAY;
-        wcscpy_s(nid.szTip,L"Cove Preview");
+        wcscpy_s(nid.szTip,L"Cove");
     }
     const bool accepted=(add&&Shell_NotifyIconW(NIM_ADD,&nid))||Shell_NotifyIconW(NIM_MODIFY,&nid);
     app->trayOn=accepted;
@@ -344,6 +347,14 @@ FILETIME IniTime() {
 
 void SyncQuickShelfKey() {
     if (!app->model || !app->host) return;
+    const int find=app->verifying?0:app->model->findShortcut;
+    if(app->findKey.Sync(find,
+        [](UINT mods,UINT key){return RegisterHotKey(app->host,kFindHotId,mods,key)!=FALSE;},
+        []{UnregisterHotKey(app->host,kFindHotId);})){
+        app->model->findRegistered=app->findKey.registered;
+        if(find&&!app->findKey.registered)Log(L"Find shortcut unavailable. Choose another in Shortcuts.");
+        if(app->drawer)app->drawer->Repaint();
+    }
     const int choice=app->verifying?0:std::clamp(app->model->quickShelfKey,0,3);
     if (app->quickShelfBound==choice) return;
     UnregisterHotKey(app->host,kQuickShelfHotId);
@@ -380,6 +391,7 @@ void ReloadIni() { // cove.ini was saved: read it again, no restart needed
         UnregisterHotKey(app->host, kHotId);
         if (app->cfg.hotKey && !RegisterHotKey(app->host, kHotId, app->cfg.hotMods | MOD_NOREPEAT, app->cfg.hotKey)) Log(L"The shortcut is taken by another app");
     }
+    app->findKey.bound=-1;
     app->quickShelfBound=-1; SyncQuickShelfKey(); // a config shortcut may have released a collision
     if (app->drawer) app->drawer->Reconfig();
     Log(L"Reloaded cove.ini");
@@ -494,6 +506,8 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_HOTKEY:
+        if(wp==kFindHotId&&app->drawer&&app->model&&app->findKey.Accept(app->model->findShortcut,lp))
+            app->drawer->KeyFind();
         if (wp == kHotId && app->drawer) app->drawer->KeyOpen(); // the shortcut
         if (wp == kQuickShelfHotId && app->drawer && app->model && app->model->quickShelfKey && app->model->quickShelfRegistered) app->drawer->KeyQuickShelf();
         if (wp >= kMixKeyId && wp < kMixKeyId + Model::kMixKeys && app->model) { // a mixer shortcut
@@ -587,6 +601,8 @@ void DestroyHost() {
     RemoveTray();
     if(app->trayIcon)DestroyIcon(app->trayIcon);
     app->trayIcon=nullptr;app->trayResource=0;app->trayDpi=0;app->trayOn=false;
+    if(app->findKey.registered)UnregisterHotKey(app->host,kFindHotId);
+    app->findKey={};
     UnregisterHotKey(app->host,kQuickShelfHotId); app->quickShelfBound=-1;
     DestroyWindow(app->host);
 }
@@ -647,7 +663,11 @@ void Run() {
         constexpr DWORD kPillPatienceMs = 250; // the pill's editor covers the screen: a signal that never comes must not leave it frozen there
         DWORD r = MsgWaitForMultipleObjectsEx(n, n ? waits : nullptr, pill ? kPillPatienceMs : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE); // sleep until vsync or input, 0 cpu idle
         if (r < WAIT_OBJECT_0 + n && waits[r - WAIT_OBJECT_0] == app->iniWatch) { // the folder changed: settle, then look at the ini
-            FindNextChangeNotification(app->iniWatch);
+            if(!FindNextChangeNotification(app->iniWatch)){
+                FindCloseChangeNotification(app->iniWatch);
+                app->iniWatch=INVALID_HANDLE_VALUE; // never spin on a still-signaled failed watcher
+                Log(L"Configuration watcher stopped after a Windows error");
+            }
             SetTimer(app->host, kIniTimer, kIniSettleMs, nullptr);
         }
         if (frame && r == WAIT_OBJECT_0) d.Frame(); // then fall through: glass commits its blur outline from queued messages, it must not wait a frame
@@ -666,9 +686,12 @@ void Run() {
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
-    const bool perfLong = args && !wcscmp(args,L"--verify-idle-perf-long");
-    bool perfTest = perfLong || (args && !wcscmp(args,L"--verify-idle-perf"));
+    const bool quietLong = args && !wcscmp(args,L"--verify-idle-perf-long-quiet");
+    verification::quietPerf=quietLong||(args && !wcscmp(args,L"--verify-idle-perf-quiet"));
+    const bool perfLong = quietLong||(args && !wcscmp(args,L"--verify-idle-perf-long"));
+    bool perfTest = perfLong || verification::quietPerf || (args && !wcscmp(args,L"--verify-idle-perf"));
     verification::perf=perfTest;
+    if(perfTest)verification::perfStart=GetTickCount64();
     bool idleTest = perfTest || (args && !wcscmp(args, L"--verify-island"));
     bool shelfTest = args && !wcscmp(args, L"--verify-shelf");
     int shelfCheck = 0;

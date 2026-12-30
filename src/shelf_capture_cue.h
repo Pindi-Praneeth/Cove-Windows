@@ -6,6 +6,16 @@ namespace sys::shelfcue {
 // invalidated on capture disable/re-enable; manual drops/programmatic adds
 // have zero epoch. Never express success from Land's queued-work return.
 inline bool Admits(uint64_t epoch,uint64_t activeEpoch) { return !epoch || epoch==activeEpoch; }
+// A clipboard sequence already present when capture is enabled is never a new
+// event. This also rejects stale notifications or timer messages across pause.
+inline bool NewSequence(uint32_t sequence,uint32_t resumeSequence) {
+    return sequence && sequence != resumeSequence;
+}
+// Explicit drops and older records without known provenance belong to Saved.
+// A pin, note or collection promotes an automatic capture to Saved as well.
+inline bool InHistory(bool captured,bool kept){return captured&&!kept;}
+// Deduplicating a manual drop with history must not make it transient again.
+inline bool MergeCaptureOrigin(bool oldCapture,bool newCapture){return oldCapture&&newCapture;}
 template<class Exists>
 uint64_t Accepted(uint64_t captureEpoch,uint64_t currentEpoch,bool listening,
                   const std::vector<uint64_t>& newIds,Exists exists) {

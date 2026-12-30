@@ -10,6 +10,7 @@
 #include <cwctype>
 
 #include "faces_state.h"
+#include "field_layout_policy.h"
 #include "feeds.h"
 #include "glyphs.h"
 #include "sports.h"
@@ -790,13 +791,24 @@ void DrawWeather(Canvas& c, const Theme& t, const std::string& key, const Meta& 
     bool big = IsBig(rh);
     if (!h.wxValid && key != "wx.sun") return Stat(c, t, r, m.glyph, m.name, L"--", L"Finding the forecast");
     if (key == "wx.status") {
-        float is = big ? 56.0f : 30.0f;
-        const sys::Wx& wx = sys::LatestWx();
-        std::wstring words = WxText(h.wxCode), more[2] = {wx.feelsC > sys::kNoTemp ? L"feels " + Deg(wx.feelsC, h.fahrenheit) : L"", sys::WxSoon(wx, h.h24)};
-        for (const std::wstring& one : more) // what it feels like and what's coming, each where it fits whole
-            if (!one.empty() && c.Measure(words + L"  ·  " + one, Weight::Regular, big ? 13.0f : 11.5f) <= room) words += L"  ·  " + one;
-        Stat(c, t, r, WxIcon(h.wxCode, h.wxDay), h.place.empty() ? std::wstring(m.name) : h.place, Deg(h.tempC, h.fahrenheit), words);
-        c.Icon(WxIcon(h.wxCode, h.wxDay), {r.right - kPad - is / 2, big ? r.top + kPad + kHeadH + 8 + 29 : r.bottom - kPad - 28}, is, t.accentHi, true);
+        const auto layout=cove::layout::StatusWeather(w,rh);
+        if(layout.icon.w<=0)return;
+        const auto rect=[&](cove::layout::Box b){return Rect(r.left+b.x,r.top+b.y,b.w,b.h);};
+        const sys::Wx& wx=sys::LatestWx();
+        std::wstring words=WxText(h.wxCode),more[2]={wx.feelsC>sys::kNoTemp?L"feels "+Deg(wx.feelsC,h.fahrenheit):L"",sys::WxSoon(wx,h.h24)};
+        for(const auto& one:more) // only append complete detail phrases that fit
+            if(!one.empty()&&c.Measure(words+L"  ·  "+one,Weight::Regular,layout.detailFont)<=layout.detail.w)
+                words+=L"  ·  "+one;
+        const auto icon=rect(layout.icon);
+        // Weather has one prominent icon, separate from the temperature; the
+        // condition and location occupy their own rows instead of the icon area.
+        c.PushClip(r);
+        c.Text(h.place.empty()?std::wstring(m.name):h.place,rect(layout.title),Weight::Medium,layout.titleFont,t.textDim);
+        FitText(c,Deg(h.tempC,h.fahrenheit),rect(layout.temperature),Weight::Light,
+            layout.tempFont,(std::min)(12.f,layout.tempFont),t.text);
+        c.Icon(WxIcon(h.wxCode,h.wxDay),{(icon.left+icon.right)/2,(icon.top+icon.bottom)/2},Width(icon),t.accentHi,true);
+        c.Text(words,rect(layout.detail),Weight::Regular,layout.detailFont,t.textDim);
+        c.PopClip();
         return;
     }
     if (key == "wx.details") {

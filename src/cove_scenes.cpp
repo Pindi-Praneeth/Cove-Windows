@@ -241,7 +241,7 @@ void Scenes(PageCtx &p) {
     const auto revealId=Ui::Id("sc.trigger.reveal");
     const bool instant=m.InstantMotion();
     if(instant)ui.Snap(revealId,open?1.f:0.f);
-    const float phase=instant?(open?1.f:0.f):ui.SmoothFrom(revealId,open?1.f:0.f,0.f,20.f);
+    const float phase=instant?(open?1.f:0.f):ui.SmoothFrom(revealId,open?1.f:0.f,0.f,15.f);
     // Keep the anchor visible and interactive in every frame. Its adjacent
     // option pane never replaces it, including the release/closing frame.
     constexpr float menuGap=4.f,optionH=31.f;
@@ -306,17 +306,21 @@ void Scenes(PageCtx &p) {
         c.Text(L"Only one scene runs at a time.", Rect(r.left + q, foot + 11, w - q, 32), Weight::Regular, 13, t.textDim, Align::Right);
     ui.Block(priorBlock);
     if(visible&&phase>.005f){
-        c.PushClip(Rect(menu.left,menu.top,Width(menu)*phase,Height(menu)));
-        if(rows>1){Color back=t.bg.Mix(t.cardHi,.25f);back.a=1;c.Fill(menu,8,back);}
+        // Fade whole rounded buttons instead of slicing them horizontally.
+        // Use only existing brushes, with no extra GPU opacity layer.
+        const float alpha=phase*phase*(3.f-2.f*phase);
+        const float lift=4.f*(1.f-alpha);
+        auto shifted=[&](D2D1_RECT_F box){box.top+=lift;box.bottom+=lift;return box;};
+        auto fade=[&](Color color){color.a*=alpha;return color;};
+        if(rows>1){Color back=t.bg.Mix(t.cardHi,.25f);back.a=1;c.Fill(shifted(menu),8,fade(back));}
         for(int i=0;i<5;++i){
-            const auto& box=optionBounds[i];
+            const auto box=shifted(optionBounds[i]);
             const bool active=s.trigger==i;
-            c.Fill(box,8,optionHits[i].hover?t.cardHi:t.track);
-            if(active)c.Fill(box,8,t.accent.Alpha(.22f));
-            c.Stroke(box,8,active?t.accent.Alpha(.55f):t.hairTop,1);
-            c.Text(triggers[i],Inset(box,4,0),Weight::Medium,11.5f,active?t.text:t.textDim,Align::Center);
+            c.Fill(box,8,fade(optionHits[i].hover?t.cardHi:t.track));
+            if(active)c.Fill(box,8,fade(t.accent.Alpha(.22f)));
+            c.Stroke(box,8,fade(active?t.accent.Alpha(.55f):t.hairTop),1);
+            c.Text(triggers[i],Inset(box,4,0),Weight::Medium,11.5f,fade(active?t.text:t.textDim),Align::Center);
         }
-        c.PopClip();
     }
 
 }

@@ -3,6 +3,7 @@
 // The shelf on disk: one dpapi-encrypted file written atomically, images it keeps encrypted beside it, and the previews the worker makes.
 #include "shelf_impl.h"
 #include "shelf_provenance.h"
+#include "shelf_serialize_escape.h"
 
 #include <dpapi.h>
 #include <objbase.h>
@@ -50,19 +51,6 @@ std::atomic<bool> asideDue{false}; // the saved shelf couldn't be read nor moved
 constexpr int64_t kUnixDiff = 11644473600LL; // seconds from 1601 to 1970
 
 DATA_BLOB Salt() { return {(DWORD)(sizeof(kSalt) - 1), (BYTE*)kSalt}; }
-
-std::wstring Escape(const std::wstring& s) { // one field per tab, one record per line
-    std::wstring o;
-    o.reserve(s.size());
-    for (wchar_t c : s) {
-        if (c == L'\\') o += L"\\\\";
-        else if (c == L'\n') o += L"\\n";
-        else if (c == L'\r') o += L"\\r";
-        else if (c == L'\t') o += L"\\t";
-        else o += c;
-    }
-    return o;
-}
 
 std::wstring Unescape(const std::wstring& s) {
     std::wstring o;
@@ -715,26 +703,57 @@ HGLOBAL PicPng(HANDLE file, bool owned, UINT maxPx) {
 }
 
 std::wstring Serialize(const std::vector<ShelfItem>& items, const std::vector<ShelfCollection>& collections) {
+    using shelfserialize::AppendEscaped;
     std::wstring body = std::wstring(kHeader) + L"\n";
     wchar_t num[64];
     for (const auto& it : items) {
         swprintf_s(num, L"%d\t%s\t%d\t%lld\t%06X\t", (int)it.kind, it.pinned ? L"p" : L"-", it.count, (long long)it.at, it.rgb & 0xFFFFFF);
-        const std::wstring lead = L"I\t" + std::wstring(num) + Escape(it.note) + L"\t";
-        body += lead + Escape(it.text);
-        if (it.Long()) body += L"\t" + it.textBlob.substr(it.textBlob.find_last_of(L'\\') + 1); // only its start is in text
-        else if(it.collection||!it.sourceApp.empty())body += L"\t";
-        // Appending optional fields leaves all v2 records readable by older builds.
-        if(it.collection||!it.sourceApp.empty())body+=L"\tM\t"+std::to_wstring(it.collection)+L"\t"+Escape(it.sourceApp);
-        body += L"\n";
+        const size_t leadStart = body.size();
+        body += L"I\t";
+        body += num;
+        AppendEscaped(body, it.note);
+        body += L'\t';
+        // Only large file stacks need to repeat the record prefix.
+        const std::wstring lead = it.files.size() > kLineFiles ? body.substr(leadStart) : std::wstring{};
+        AppendEscaped(body, it.text);
+        if (it.Long()) {
+            body += L'\t';
+            body.append(it.textBlob, it.textBlob.find_last_of(L'\\') + 1, std::wstring::npos);
+        } else if (it.collection || !it.sourceApp.empty() || it.captured) body += L'\t';
+        if (it.collection || !it.sourceApp.empty() || it.captured) {
+            body += L"\tM\t";
+            body += std::to_wstring(it.collection);
+            body += L'\t';
+            AppendEscaped(body, it.sourceApp);
+        }
+        if (it.captured) body += L"\tH";
+        body += L'\n';
         for (size_t i = 0; i < it.files.size(); ++i) {
             const ShelfFile& f = it.files[i];
-            if (i && i % kLineFiles == 0) body += lead + L"\t\t" + kOnward + L"\n"; // no text, no text's file, the same card
+            if (i && i % kLineFiles == 0) {
+                body += lead;
+                body += L"\t\t";
+                body += kOnward;
+                body += L'\n';
+            }
             swprintf_s(num, L"%s%s\t%016llX\t", f.dir ? L"d" : L"", f.owned ? L"o" : f.dir ? L"" : L"-", (unsigned long long)f.hash);
-            body += L"F\t" + std::wstring(num) + Escape(f.name) + L"\t" + Escape(f.path) + L"\n";
+            body += L"F\t";
+            body += num;
+            AppendEscaped(body, f.name);
+            body += L'\t';
+            AppendEscaped(body, f.path);
+            body += L'\n';
         }
     }
-    for(const auto& collection:collections)
-        body+=L"C\t"+std::to_wstring(collection.id)+L"\t"+(collection.pinned?L"1":L"0")+L"\t"+Escape(collection.name)+L"\n";
+    for (const auto& collection : collections) {
+        body += L"C\t";
+        body += std::to_wstring(collection.id);
+        body += L'\t';
+        body += collection.pinned ? L'1' : L'0';
+        body += L'\t';
+        AppendEscaped(body, collection.name);
+        body += L'\n';
+    }
     return body;
 }
 
@@ -766,6 +785,7 @@ bool Parse(const std::wstring& body, std::vector<ShelfItem>& out, std::vector<Sh
             if(f.size()>=12&&f[9]==L"M"){
                 it.collection=shelfmeta::CollectionId(f[10]);
                 it.sourceApp=shelfmeta::Source(Unescape(f[11]));
+                it.captured=f.size()>=13&&f[12]==L"H";
             }
             out.push_back(std::move(it));
         } else if(f[0]==L"C"&&f.size()>=4&&collections&&collections->size()<shelfmeta::kCollectionsMax){
@@ -963,7 +983,7 @@ void Shelf::SetKeep(bool on) {
 }
 
 void ShelfWipe() {
-    auto mutex = safefile::Own(CreateMutexW(nullptr, FALSE, L"Local\\CovePreviewShelfStore"));
+    auto mutex = safefile::Own(CreateMutexW(nullptr, FALSE, verification::Active() ? (L"Local\\CoveCheckShelfStore-" + std::to_wstring(GetCurrentProcessId())).c_str() : L"Local\\CovePreviewShelfStore"));
     const DWORD wait = mutex ? WaitForSingleObject(mutex.get(), 0) : WAIT_FAILED;
     if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return;
     struct Release { HANDLE h; ~Release() { ReleaseMutex(h); } } release{mutex.get()};

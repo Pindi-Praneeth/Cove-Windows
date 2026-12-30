@@ -11,6 +11,15 @@ namespace cove {
 inline constexpr float kShelfChipInset=10.f, kShelfChipSlack=4.f;
 inline constexpr float kShelfChipHeight=26.f, kShelfChipGap=6.f;
 
+// Stable footer targets, no text or hover action can overlap.
+inline constexpr float kShelfCardAction=24.f,kShelfActionGap=4.f,kShelfActionEdge=4.f;
+struct ShelfCardLanes{float metadataRight,removeLeft,previewLeft;};
+inline constexpr ShelfCardLanes ShelfCardActions(float right){
+    const float preview=right-kShelfActionEdge-kShelfCardAction;
+    const float remove=preview-kShelfActionGap-kShelfCardAction;
+    return {remove-kShelfActionGap,remove,preview};
+}
+
 inline float ShelfChipWidth(float measured) {
     return std::ceil(std::max(0.f,measured))+2*kShelfChipInset+kShelfChipSlack;
 }

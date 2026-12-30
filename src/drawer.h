@@ -13,6 +13,8 @@
 #include "model.h"
 #include "media_art_gap.h"
 #include "completion.h"
+#include "notice_policy.h"
+#include "hover_intent.h"
 #include "clipmark.h"
 #include "clipstudio.h"
 #include "shot_editor.h"
@@ -42,6 +44,7 @@ public:
     int VerifyShelf(); // isolated Windows launch check, see verification.h
     void Welcome();
     void KeyQuickShelf(); // the same Shelf, temporarily near the pointer
+    void KeyFind();
     void KeyOpen(); // from the shortcut: open on the screen with the mouse and take the keyboard, or close
     bool Peek(const std::wstring& title, const std::wstring& detail, int icon = 0, int page = Model::kPgTools, const std::wstring& cover = {}, const std::wstring& exe = {}, bool force = false); // brief notification drop, 0 = timer icon; cover or exe: a picture in the icon's place; force: over a fullscreen app too (a game's own pills). false when it can't be seen
     bool forcedUp = false; // brought up over a fullscreen app for a game's pill: hidden again once it has gone
@@ -164,12 +167,13 @@ private:
         if (!quickShelfActive) Reserve(WantReserve(), force);
     }
     static constexpr UINT kBarMsg = WM_APP + 62; // the shell's appbar notices
-    enum : UINT_PTR { kHoverTimer = 1, kCloseTimer, kReleaseTimer, kPeekTimer, kDevTimer, kFollowTimer, kTrimTimer = 8, kFullTimer, kGreetTimer, kDeskTimer, kAdoptTimer, kPasteTimer, kLongTimer, kForcedTimer, kCapTimer, kDodgeTimer, kShelfHandoffTimer, kShelfCaptureCueTimer, kMediaArtWaitTimer }; // all one-shot; 7 is the model's
+    enum : UINT_PTR { kHoverTimer = 1, kCloseTimer, kReleaseTimer, kPeekTimer, kDevTimer, kFollowTimer, kTrimTimer = 8, kFullTimer, kGreetTimer, kDeskTimer, kAdoptTimer, kPasteTimer, kLongTimer, kForcedTimer, kCapTimer, kDodgeTimer, kShelfHandoffTimer, kShelfCaptureCueTimer, kMediaArtWaitTimer, kCaretTimer }; // all one-shot; 7 is the model's
     static constexpr UINT kAdoptMsg = WM_APP + 60; // a hover strip on another screen asks the panel to come over
     static constexpr float kStrip = 3; // idle bezel height in dips, just enough to catch the mouse
     static constexpr UINT kShelfMsg = WM_APP + 61; // the shelf page asked for a drag out, run after the frame: it's modal
     static constexpr int kShelfPage = Model::kPgShelf; // pages go by identity; model.pages holds the rail's order
     static LRESULT CALLBACK Proc(HWND, UINT, WPARAM, LPARAM);
+    void FindEdited();
     LRESULT Handle(UINT msg, WPARAM wp, LPARAM lp);
 
     struct DropSink; // the island as an ole drop target, feeding the shelf
@@ -231,6 +235,7 @@ private:
     int zoomNow = 100; // the ui scale the window is built for
     float Zoom() const { return model.ZoomPct() / 100.0f; } // the scale setting and the text size are just a bigger dip: everything follows, hit tests too
     bool KeyNav(WPARAM key, LPARAM lp); // tab, enter and the arrows, in a panel the keyboard opened; true if it was for them
+    bool LaunchOrderKey(WPARAM key,bool ctrl,bool alt,bool shift,bool repeat); // edit-mode adjacent shortcut move
     Access access; // what a screen reader sees
     ComPtr<ID2D1Bitmap1> coverPrev; // bounded outgoing face; never the current artwork
     ComPtr<ID2D1Bitmap> coverBlurPrev, coverBackPrev; // decorative outgoing background, never a thumbnail
@@ -335,7 +340,7 @@ private:
     void ShowIsland(); // small pill instead of the panel, over maximized apps
     bool AppBelow() const; // an app window lies where the panel would drop
     bool Stays() const; // the resting pill holds still: by itself, or because the desktop is what's under it
-    void SyncStay(); // the pill comes back by itself, or goes once nothing holds it up
+    void SyncStay(bool deskSynced = false); // the pill comes back by itself, or goes once nothing holds it up
     void WatchDesk(); // pill on the desktop: the window hooks go on with the option and off without it
     void UnwatchDesk();
     void OnDeskTimer(bool fromWindows = true); // the windows have settled: is the desktop what's under the island now. false: only the periodic recheck
@@ -388,7 +393,9 @@ private:
     void SyncMusicTheme();
     void SyncMediaArtGap();
     bool AppearancePicker() const;
-    void SyncTyping(); // hex field focused: take the keyboard, give it back after
+    void SyncTyping(); // text field owns the keyboard while editing
+    bool RetainCompletedEdit(HWND foreground); // internal commit transfers keyboard ownership to the open drawer
+    bool HoldingCompletedEdit() const;
     struct Glass; // stable composition presenter; host backdrop enabled only for glass
     Glass* glass = nullptr;
     bool glassFailed = false; // runtime presenter failed repeatedly; use existing DComp fallback
@@ -461,6 +468,7 @@ private:
     float winH = 0; // current window height in dips
     float wantH = 0; // the depth last asked for; on the right edge the window stays deeper and a region trims it to this
     bool hidden = false, fullApp = false, tracking = false, armed = false;
+    cove::HoverIntent hoverIntent;
     bool keys = false; // opened from the shortcut: the panel holds the keyboard until it closes
     HWND keysFrom = nullptr; // where the keyboard goes back to
     bool pillRgn = false; // the island's window region is on: the window is panel-wide, only the pill is live
@@ -528,6 +536,8 @@ private:
     bool FloatingNotice() const { return peekFloatGap>0.f && !opened && !alarmBanner && (peeking || spring.target<=0.f); }
     float NoticeTop(float h) const { return std::min(peekFloatGap,std::max(0.f,h-.1f)); }
     void FitNoticeSideInput(float h, float span);
+    sys::notice::ToastDwell toastDwell;
+    bool peekCompletionNotice=false; // layout identity survives the short spark animation
     std::wstring peekTitle, peekDetail;
     std::wstring peekCover, peekExe; // a game's picture, drawn where the icon goes
     enum PeekAct { kActNone, kActNotGame, kActRecord };
@@ -542,6 +552,22 @@ private:
     double dragT = 0;
 
     Input input;
+    D2D1_POINT_2F releasePoint{};
+    void QueueRelease(D2D1_POINT_2F at) {
+        releasePoint=input.mouse=at;
+        input.released=true;input.down=false;
+    }
+    Input BodyInput(D2D1_POINT_2F org) const {
+        Input local=input;
+        // A queued move can update the hover while the last release is
+        // still waiting for a present. Always dispatch the actual up point.
+        const auto at=input.released?releasePoint:input.mouse;
+        local.mouse={at.x-org.x,at.y-org.y};
+        local.pressPos={input.pressPos.x-org.x,input.pressPos.y-org.y};
+        return local;
+    }
+    bool HeaderEngaged() const;
+    void NavigateHeader(int dest);
     Ui ui;
     bool hand = false;
     int page = 0, prevPage = 0;
@@ -567,9 +593,13 @@ private:
     bool needsFrame = false;
     bool frameActive = false, frameAgain = false;
     UINT pendingDisplayChange = 0; // full display change takes priority over DPI-only notifications
-    std::wstring pendingSettingsUri;
+    std::wstring pendingSettingsUri, pendingWebUri;
+    bool launchIconDialog=false;
     bool pendingSettingsDismiss = false; // keyboard fallback requested dismissal at the safe frame boundary
     bool findFocusRequested = false, findDismissPending = false; // explicit focus or deactivation deferred past drawing
+    bool findFrameCommitted=false;
+    ULONGLONG findInteractionUntil=0;
+    void DispatchFindLaunch(); // only after a successful frame, never in a render callback
     bool navFocusRequested = false; // explicit nav click; foreground activation only after rendering
     void FrameBody();
     double perfT0 = 0, perfDraw = 0;
@@ -603,7 +633,7 @@ private:
     bool tourSettingsOwned=false; // close only settings opened by the guide
     finish::Cue completion;
     bool tourFirst=false, completionFrames=false;
-    void DrawCompletion(float x,float y,bool available);
+    void DrawCompletion(float x,float y,bool available,float flank=0.f);
     bool tourAgain = false, tourSeen = false; // the last card's switch; shown once this launch already
     D2D1_RECT_F tourSpots[4]{}; // where the pages last drew the quick tiles, the cover, add widgets and the settings tile
     void NewsShow(int view); // the update's screen over the whole panel: 1 its hello, 2 the notes
@@ -624,6 +654,7 @@ private:
     int pageDrawn = -1; // the page the last frame showed
     int accentModeNow = 0, accentHexNow = 0;
     bool typing = false;
+    bool completedEditHold = false; // a deliberate internal commit does not dismiss the drawer
     HWND typingFrom = nullptr; // window that had the keyboard before the hex field took it
     float shellT = 1, mediaT = 1;
     std::wstring wallKey;

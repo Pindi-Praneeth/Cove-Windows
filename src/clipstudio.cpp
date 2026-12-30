@@ -1,3 +1,6 @@
+#include "report.h"
+#include "text_entry.h"
+#include "text_entry_keys.h"
 #include "app_icons.h"
 // The clip studio. A window over one screen, made like the fullscreen player's: its own device, swapchain and composition
 // visual, torn down on leaving. The clip plays through windows' media engine in frame-server mode on this window's own
@@ -909,7 +912,7 @@ void ClipStudio::Bin() {
 void ClipStudio::StartName() {
     if (busy) return;
     naming = true;
-    nameEdit = name;
+    nameEdit = name;nameCursor={};
     Poke();
 }
 
@@ -977,6 +980,7 @@ LRESULT ClipStudio::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         Poke();
         return 0;
     case WM_ACTIVATE:
+        if(LOWORD(wp)==WA_INACTIVE){nameCursor.pending=0;Poke();}
         if (LOWORD(wp) == WA_INACTIVE && frames) frames->Drop(); // its kept pictures and decoder go while something else has the focus
         break;
     case kMixMsg: // the mix engine's news: SyncMix looks at it each frame
@@ -1136,11 +1140,8 @@ LRESULT ClipStudio::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CHAR:
         if (!naming) return 0;
-        if (wp == 8) {
-            if (!nameEdit.empty()) nameEdit.pop_back();
-        } else if (wp >= 32 && wp != 127 && nameEdit.size() < 120) {
-            nameEdit += (wchar_t)wp;
-        }
+        cove::text_entry::Character(nameCursor,nameEdit,static_cast<wchar_t>(wp),120,
+            cove::text_entry::InputKind::Text,[]{return sys::ClipText();},[](const auto& selected){return sys::CopyText(selected);});
         Poke();
         return 0;
     case WM_KEYUP:
@@ -1153,6 +1154,9 @@ LRESULT ClipStudio::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         if (naming) { // the name is being typed: enter keeps it, esc doesn't
             if (wp == VK_RETURN) EndName(true);
             else if (wp == VK_ESCAPE) EndName(false);
+            else if(wp==VK_LEFT||wp==VK_RIGHT)nameCursor.Move(nameEdit,wp==VK_RIGHT,shift,ctrl);
+            else if(wp==VK_HOME||wp==VK_END)nameCursor.Set(nameEdit,wp==VK_HOME?0:nameEdit.size(),shift);
+            else if(wp==VK_DELETE)nameCursor.Erase(nameEdit,true,ctrl);
             return 0;
         }
         StopLoop(); // a key: the hand took over from a handle's little play
@@ -1228,8 +1232,8 @@ void ClipStudio::DrawTop(const Theme& t, float a) {
         D2D1_RECT_F f = Rect(title.left - 8, title.top - 4, (std::min)(room, 520.0f), 34);
         c.Fill(f, 10, t.track.Alpha(a));
         c.Stroke(f, 10, t.accent.Alpha(0.85f * a), 1.5f);
-        c.Text(nameEdit + ((int)(Seconds() * 2) % 2 == 0 ? L"|" : L""), Inset(f, 10, 0), Weight::Semi, 18, t.text.Alpha(a));
-        ui.Wake();
+        const auto id=Ui::Id("cs.name.field");ui.Button(id,f);ui.MarkText(id);ui.Name(L"Clip name");
+        cove::text_entry::Draw(ui,t,id,Inset(f,10,0),nameEdit,nameCursor,GetForegroundWindow()==hwnd,L"Clip name",Weight::Semi,18,t.text.Alpha(a));
     } else {
         float nw = (std::min)(c.Measure(name, Weight::Semi, 20), room - 30);
         D2D1_RECT_F hit = Rect(title.left - 6, title.top - 4, nw + 40, 34);

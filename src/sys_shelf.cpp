@@ -3,6 +3,7 @@
 #include "shelf_impl.h"
 #include "shelf_provenance.h"
 #include "safe_file.h"
+#include "find_icon_source.h"
 #include "verification.h"
 #include <shellapi.h>
 
@@ -39,7 +40,7 @@ bool SameFile(const ShelfFile& a, const ShelfFile& b) {
 }
 
 bool Same(const ShelfItem& a, const ShelfItem& b) {
-    if (a.HasFiles() != b.HasFiles()) return false;
+    if (a.QuickNote()!=b.QuickNote() || a.HasFiles() != b.HasFiles()) return false;
     if (!a.HasFiles()) return a.textBytes == b.textBytes && a.textHash == b.textHash && a.text == b.text;
     if (a.files.size() != b.files.size()) return false;
     for (size_t i = 0; i < a.files.size(); ++i)
@@ -211,7 +212,23 @@ bool Step(Shelf::Work& w, bool remote, Shares& away) { // one thing off the lane
     else if (!looks.empty()) Spots(w, looks, remote, away);
     else if(!icon.source.empty()){
         std::shared_ptr<const std::vector<uint32_t>> pixels;
-        try{pixels=icon.signature?shelfio::ReadOwnerIcon(icon.path):shelfio::ReadInstalledOwnerIcon(icon.source);}catch(...){/* optional icon; generic fallback */}
+        try{
+            if(!icon.package.empty()){
+                // Shelf thumbnail workers are STA. Logo retrieval uses a short
+                // MTA helper only for a new verified package identity, not polling.
+                std::thread loader([&]{
+                    const HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+                    if(SUCCEEDED(hr)){
+                        SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+                        try{pixels=cove::find_art::source::LocalPackageApp(icon.package);}catch(...){}
+                        CoUninitialize();
+                    }
+                });
+                loader.join();
+            }
+            if(!pixels&&icon.signature&&!icon.path.empty())pixels=shelfio::ReadOwnerIcon(icon.path);
+            if(!pixels&&!icon.signature&&icon.package.empty())pixels=shelfio::ReadInstalledOwnerIcon(icon.source);
+        }catch(...){/* optional icon; generic fallback */}
         std::lock_guard<std::mutex> g(w.lock);
         if(!w.quit && w.iconDone.size()<Shelf::kOwnerIconMax){
             w.iconDone.push_back({std::move(icon.source),icon.signature,icon.epoch,std::move(pixels)});
@@ -267,52 +284,18 @@ std::shared_ptr<const std::vector<uint32_t>> ReadInstalledOwnerIcon(const std::w
         if(!got||got>=length)continue;
         path.resize(got);path+=suffix;
         if(auto icon=read(path))return icon;
+        if(_wcsicmp(root,L"LOCALAPPDATA")==0){
+            path.resize(got);path+=L"\\Programs";path+=suffix;
+            if(auto icon=read(path))return icon;
+        }
     }
     return {};
 }
 std::shared_ptr<const std::vector<uint32_t>> ReadOwnerIcon(const std::wstring& path) {
-    // Read only a locally observed executable's resource. Do not ask shell
-    // extensions, follow junctions, hydrate offline files or fetch favicons.
+    // Exact observed source or canonical installed path has already been checked.
+    // Share the same pinned local resource validator as Find; no shell handlers.
     if(!shelfmeta::OwnerIconSignature(shelfmeta::OwnerSourceFromPath(path),path)||Remote(path))return {};
-    const auto root=path.substr(0,3);
-    if(GetDriveTypeW(root.c_str())!=DRIVE_FIXED)return {};
-    safefile::Parents parents;
-    if(!parents.Pin(path))return {};
-    auto pinned=safefile::Open(path,false,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE);
-    BY_HANDLE_FILE_INFORMATION info{};
-    if(!pinned||!GetFileInformationByHandle(pinned.get(),&info)||
-       (info.dwFileAttributes&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)))return {};
-    HICON icon=nullptr;
-    if(ExtractIconExW(path.c_str(),0,&icon,nullptr,1)!=1||!icon){if(icon)DestroyIcon(icon);return {};}
-    constexpr int px=32;
-    BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),px,-px,1,32,BI_RGB};
-    HDC dc=CreateCompatibleDC(nullptr);void* bits=nullptr;
-    HBITMAP dib=dc?CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&bits,nullptr,0):nullptr;
-    std::array<uint32_t,px*px> out{};bool ready=false;
-    if(dib&&bits){
-        auto old=SelectObject(dc,dib);
-        if(old&&old!=HGDI_ERROR){
-            // Zero the surface first; clamp channels to alpha for D2D.
-            std::fill_n(static_cast<uint32_t*>(bits),px*px,0u);
-            if(DrawIconEx(dc,0,0,icon,px,px,0,nullptr,DI_NORMAL)){
-                GdiFlush();
-                auto* pixels=static_cast<uint32_t*>(bits);
-                if(std::any_of(pixels,pixels+px*px,[](uint32_t p){return (p>>24)!=0;})){
-                    std::copy_n(pixels,px*px,out.begin());ready=true;
-                    for(auto& p:out){
-                        const auto a=p>>24;
-                        p=(a<<24)|((std::min)((p>>16)&255u,a)<<16)|((std::min)((p>>8)&255u,a)<<8)|(std::min)(p&255u,a);
-                    }
-                }
-                // Legacy non-alpha icons safely fall back to the vector glyph.
-            }
-            SelectObject(dc,old);
-        }
-    }
-    if(dib)DeleteObject(dib);
-    if(dc)DeleteDC(dc);
-    DestroyIcon(icon);
-    return ready?std::make_shared<const std::vector<uint32_t>>(out.begin(),out.end()):nullptr;
+    return cove::find_art::source::LocalExecutable(path,32);
 }
 std::vector<ShelfFile> Files(const std::vector<std::wstring>& paths) {
     std::vector<ShelfFile> out;
@@ -379,7 +362,7 @@ void Shelf::Start(HWND hwnd, UINT message) {
         work->notify = hwnd;
         work->msg = message;
     }
-    turn = CreateMutexW(nullptr, FALSE, L"Local\\CovePreviewShelfStore");
+    turn = CreateMutexW(nullptr, FALSE, verification::Active() ? (L"Local\\CoveCheckShelfStore-" + std::to_wstring(GetCurrentProcessId())).c_str() : L"Local\\CovePreviewShelfStore");
     if (DWORD got = turn ? WaitForSingleObject(turn, shelfio::kTurnWaitMs) : WAIT_FAILED; turn && got != WAIT_OBJECT_0 && got != WAIT_ABANDONED) CloseHandle(turn), turn = nullptr;
     if (!turn) news = L"Shelf storage is busy. Only references and text are available";
     keep = turn && shelfio::Kept(); // off unless asked for: nothing about what you stash stays after you quit
@@ -401,6 +384,9 @@ void Shelf::Configure(const Opts& o) {
         InvalidateCopiedPage();
         ++captureEpoch;captureCueId=0;clipSourceSeq=0;clipSourceApp.clear(); // pending acknowledgements cannot cross privacy changes
         work->sourceIcons.clear();
+        // Snapshot before registering. Even a queued pre-pause notification
+        // cannot read an item already present at re-enable.
+        resumeSequence=want?GetClipboardSequenceNumber():0;
         listening = want && AddClipboardFormatListener(clipWnd); // event driven: windows tells us, nothing polls
         if (!want) {RemoveClipboardFormatListener(clipWnd);KillTimer(clipWnd,shelfio::kClipTimer);}
         {
@@ -507,7 +493,7 @@ bool Shelf::Land(Haul& h) {
     int64_t now = shelfio::Now();
     std::vector<uint64_t> newIds;
     if (!h.files.empty()) {
-        PushFiles(shelfio::Files(h.files), now, h.sourceApp,h.captureEpoch?&newIds:nullptr);
+        PushFiles(shelfio::Files(h.files), now, h.sourceApp,h.captureEpoch?&newIds:nullptr,h.captureEpoch!=0);
     } else if (!h.images.empty()) { // kept encrypted by the worker first; the card lands when they're written
         std::shared_ptr<Work> w = work;
         {
@@ -529,6 +515,7 @@ bool Shelf::Land(Haul& h) {
         if (a == std::wstring::npos) return false;
         ShelfItem it;
         it.sourceApp = h.sourceApp;
+        it.captured=h.captureEpoch!=0;
         it.kind = shelfkind::Classify(h.text, it.rgb);
         bool bare = it.kind == ShelfKind::Link || it.kind == ShelfKind::Color; // an address or a colour without the blanks around it
         it.textCut = h.cut && !bare;
@@ -558,12 +545,13 @@ bool Shelf::Land(Haul& h) {
     return true;
 }
 
-void Shelf::PushFiles(std::vector<ShelfFile> files, int64_t at, const std::wstring& source,std::vector<uint64_t>* newIds) {
+void Shelf::PushFiles(std::vector<ShelfFile> files, int64_t at, const std::wstring& source,std::vector<uint64_t>* newIds,bool captured) {
     for (size_t c = (files.size() + kStackMax - 1) / kStackMax; c-- > 0;) { // backwards: the first dropped ends up first
         ShelfItem it;
         it.files.assign(files.begin() + (ptrdiff_t)(c * kStackMax), files.begin() + (ptrdiff_t)(std::min)(files.size(), (c + 1) * kStackMax));
         it.kind = FileKind(it.files);
         it.sourceApp = source;
+        it.captured=captured;
         it.at = at;
         const uint64_t id=Push(std::move(it));
         if(newIds&&id)newIds->push_back(id);
@@ -575,6 +563,14 @@ bool Shelf::AddText(const std::wstring& text) {
     Haul h;
     h.text = text;
     return Land(h);
+}
+
+bool Shelf::AddQuickNote(const std::wstring& text) {
+    if (text.empty() || text.size()>shelfio::kTextHead || text.find(L'\0')!=std::wstring::npos ||
+        text.find_first_not_of(L" \t\r\n")==std::wstring::npos)return false;
+    ShelfItem item;item.kind=ShelfKind::Text;item.text=text;item.sourceApp=L"Cove:QuickNote";
+    item.pinned=true; // intentionally saved; older builds retain it too
+    item.at=shelfio::Now();Push(std::move(item));Trim();Changed();return true;
 }
 
 bool Shelf::AddFiles(const std::vector<std::wstring>& paths) {
@@ -616,6 +612,7 @@ uint64_t Shelf::Push(ShelfItem item) {
         kept.copiedTitle.clear();
         kept.copiedDescription.clear();
         kept.sourceApp=shelfmeta::LatestOwner(std::move(item.sourceApp));
+        kept.captured=shelfcue::MergeCaptureOrigin(kept.captured,item.captured);
         auto spare = [](std::wstring& have, std::wstring& came) { // the copy that just came in isn't needed, unless the first one is lost
             if (came == have) return;
             if (GetFileAttributesW(have.c_str()) == INVALID_FILE_ATTRIBUTES) have.swap(came);
@@ -869,7 +866,7 @@ void Shelf::SetNote(uint64_t id, const std::wstring& note) {
 bool Shelf::CanMerge(uint64_t from, uint64_t into) const {
     const ShelfItem *a = Find(from), *b = Find(into);
     if (!a || !b || from == into || !a->HasFiles() || !b->HasFiles() || a->files.size() + b->files.size() > kStackMax) return false;
-    if(a->collection!=b->collection)return false; // never silently lose a collection
+    if(a->collection!=b->collection||a->InHistory()!=b->InHistory())return false; // no silent move across collection/history
     // An over-limit annotation must never be silently truncated or dropped.
     return a->note.empty() || b->note.empty() || a->note == b->note ||
         a->note.size() + b->note.size() + 3 <= kNoteMax;
@@ -892,6 +889,7 @@ bool Shelf::Merge(uint64_t from, uint64_t into) {
     b->at = (std::max)(b->at,a->at);
     b->count = (std::min)(b->count+a->count,9999);
     b->pinned = b->pinned || a->pinned;
+    b->captured=shelfcue::MergeCaptureOrigin(b->captured,a->captured);
     if(a->sourceApp!=b->sourceApp)b->sourceApp.clear();
     if (b->note.empty()) b->note = a->note;
     else if (!a->note.empty() && a->note != b->note) b->note += L" | " + a->note;
@@ -925,6 +923,8 @@ void Shelf::Split(uint64_t id, const std::vector<size_t>& picks) {
         one.pinned = at->pinned;
         one.collection = at->collection;
         one.sourceApp = at->sourceApp;
+        // Splitting a deliberately saved stack creates deliberately saved cards.
+        one.captured=at->InHistory();
         one.id = nextId++;
         loose.push_back(std::move(one));
     }
@@ -1049,12 +1049,12 @@ std::shared_ptr<const std::vector<uint32_t>> Shelf::SourceIcon(const std::wstrin
     if(found!=cache.end())return found->second.ambiguous?nullptr:found->second.pixels;
     // Only a visible, already retained card asks once per session. Capture
     // does not need to be on; this is a local presentation resource.
-    if(!started||verification::Active()||!shelfmeta::InstalledOwnerIconExe(key)||
+    if(!started||verification::Active()||(!shelfmeta::InstalledOwnerIconExe(key)&&!shelfmeta::InstalledOwnerPackageId(key))||
        (shelfmeta::Lower(source)!=key&&shelfmeta::Lower(source)!=key+L".exe")||cache.size()>=kOwnerIconMax)return nullptr;
     {
         std::lock_guard<std::mutex> g(work->lock);
         if(work->iconJobs.size()>=16)return nullptr;
-        work->iconJobs.push_back({key,{},0,captureEpoch});
+        const auto* package=shelfmeta::InstalledOwnerPackageId(key); work->iconJobs.push_back({key,{},0,captureEpoch,package?package:L""});
     }
     cache.emplace(key,Work::OwnerIcon{}); // signature zero marks installed presentation, not observed provenance
     Previews();
@@ -1177,27 +1177,55 @@ void Shelf::Found() {
 }
 
 bool Shelf::VerifyCapturePrivacy() {
-    if(!verification::Active()||!turn||listening)return false;
-    ShelfItem copied{};copied.kind=ShelfKind::Link;
+    const auto fail=[](DWORD stage){SetLastError(stage);return false;};
+    if(!verification::Active()||!turn||listening)return fail(90);
+    ShelfItem copied{};copied.kind=ShelfKind::Link;copied.captured=true;
     copied.text=L"https://example.com/cove-privacy-fixture";
     copied.copiedTitle=L"Synthetic title";copied.copiedDescription=L"Synthetic description";
     copied.at=shelfio::Now();
     const uint64_t id=Push(std::move(copied));
-    if(!id)return false;
+    if(!id)return fail(91);
     pageOffer=id;pagePending=true;pageSequence=1;
     OnClip(); // actual notification handler, capture disabled so no clipboard read
     const auto* kept=Find(id);
-    if(pageOffer||pagePending||pageSequence||!kept||!kept->copiedTitle.empty()||!kept->copiedDescription.empty())return false;
+    if(pageOffer||pagePending||pageSequence||!kept||!kept->InHistory()||!kept->copiedTitle.empty()||!kept->copiedDescription.empty())return fail(92);
 
+    // Verify the production v2 encoder/decoder preserves automatic origin
+    // while a legacy or manual card remains in Saved. No clipboard is opened.
+    std::vector<ShelfItem> decoded;ShelfItem direct{};direct.text=L"Manual fixture";
+    const auto manifest=shelfio::Serialize({*kept,direct});
+    if(!shelfio::Parse(manifest,decoded)||decoded.size()!=2||!decoded[0].InHistory()||decoded[1].InHistory()||
+       shelfio::Serialize(decoded)!=manifest)return fail(93);
+    Pin(id,true);
+    if(!Find(id)||Find(id)->InHistory())return fail(94);
+    Pin(id,false);
+    if(!Find(id)||!Find(id)->InHistory())return fail(95);
+    const auto address=Find(id)->text;
+    if(!AddText(address)||!Find(id)||Find(id)->InHistory())return fail(96); // explicit duplicate promotes
+    if(ClearWhere([id](const ShelfItem& card){return card.id==id&&card.InHistory();})||!Find(id))return fail(97);
+
+    // Quick notes use existing metadata and are kept independently of same-text clipboard cards.
+    const std::wstring fixture=L"Synthetic typed quick note";
+    if(!AddQuickNote(fixture)||!items.front().QuickNote()||!items.front().Kept())return fail(101);
+    const auto noteId=items.front().id;
+    if(!AddText(fixture)||items.front().id==noteId||items.front().QuickNote()||!items.front().EarlierSavedText())return fail(102);
+    const auto textId=items.front().id;
+    if(!AddQuickNote(fixture)||items.front().id!=noteId||items.front().count!=2)return fail(103);
+    std::vector<ShelfItem> notesDecoded;
+    const auto noteManifest=shelfio::Serialize({*Find(noteId),*Find(textId)});
+    if(!shelfio::Parse(noteManifest,notesDecoded)||notesDecoded.size()!=2||!notesDecoded[0].QuickNote()||
+       !notesDecoded[0].Kept()||!notesDecoded[1].EarlierSavedText()||shelfio::Serialize(notesDecoded)!=noteManifest)return fail(104);
+    if(ClearWhere([&](const ShelfItem& item){return item.id==noteId;})||!Find(noteId))return fail(105);
+    Remove(noteId,false);Remove(textId,false);
     Work::Stored stale{};
     stale.captureEpoch=captureEpoch;stale.acknowledge=false; // even partial/truncated captures are automatic
     Work::Img img{};img.bytes="Synthetic image bytes, cancellation fixture";img.name=L"fixture.png";
     ShelfFile file{};
-    if(!shelfio::StoreImage(img,file))return false;
+    if(!shelfio::StoreImage(img,file))return fail(98);
     const auto imgPath=file.path;
     stale.files.push_back(std::move(file));
     ShelfItem text{};
-    if(!shelfio::StoreText(std::wstring(9000,L'x'),text)){ForgetRejected(stale);return false;}
+    if(!shelfio::StoreText(std::wstring(9000,L'x'),text)){ForgetRejected(stale);return fail(99);}
     const auto textPath=text.textBlob;stale.cards.push_back(std::move(text));
     Work::Stored manual{};ShelfItem drop{};drop.text=L"Explicit synthetic addition after capture disabled";
     manual.cards.push_back(std::move(drop));
@@ -1208,12 +1236,13 @@ bool Shelf::VerifyCapturePrivacy() {
         work->stored.push_back(std::move(manual));
     }
     OnWork();
-    const bool ok=items.size()==count+1&&Find(id)&&items.front().text==L"Explicit synthetic addition after capture disabled"&&
+    const bool ok=items.size()==count+1&&Find(id)&&!items.front().InHistory()&&items.front().text==L"Explicit synthetic addition after capture disabled"&&
         GetFileAttributesW(imgPath.c_str())==INVALID_FILE_ATTRIBUTES&&
         GetFileAttributesW(textPath.c_str())==INVALID_FILE_ATTRIBUTES&&!TakeCaptureCue();
     Remove(id,false);
     if(!items.empty()&&items.front().text==L"Explicit synthetic addition after capture disabled")Remove(items.front().id,false);
-    return ok;
+    if(!ok)return fail(100);
+    return true;
 }
 
 void Shelf::OnWork() {
@@ -1229,7 +1258,7 @@ void Shelf::OnWork() {
     }
     for(auto& icon:icons){
         auto found=work->sourceIcons.find(icon.source);
-        if(icon.epoch==captureEpoch&&(listening||(!icon.signature&&shelfmeta::InstalledOwnerIconExe(icon.source)))&&found!=work->sourceIcons.end()&&!found->second.ambiguous&&found->second.signature==icon.signature)
+        if(icon.epoch==captureEpoch&&(listening||(!icon.signature&&(shelfmeta::InstalledOwnerIconExe(icon.source)||shelfmeta::InstalledOwnerPackageId(icon.source))))&&found!=work->sourceIcons.end()&&!found->second.ambiguous&&found->second.signature==icon.signature)
             found->second.pixels=std::move(icon.pixels);
     }
     for (auto& d : done) {
@@ -1254,9 +1283,10 @@ void Shelf::OnWork() {
         admitted=true;
         if (!s.news.empty()) news = std::move(s.news);
         auto* ids=s.acknowledge&&s.captureEpoch==captureEpoch&&listening?&captureIds:nullptr;
-        PushFiles(std::move(s.files), now, s.sourceApp,ids);
-        PushFiles(shelfio::Files(s.paths), now, s.sourceApp,ids);
+        PushFiles(std::move(s.files), now, s.sourceApp,ids,s.captureEpoch!=0);
+        PushFiles(shelfio::Files(s.paths), now, s.sourceApp,ids,s.captureEpoch!=0);
         for (auto& card : s.cards) {
+            card.captured=s.captureEpoch!=0;
             card.at = now;
             const uint64_t id=Push(std::move(card));
             if(ids&&id)ids->push_back(id);

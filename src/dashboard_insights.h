@@ -15,8 +15,8 @@ struct ProcLeaders {
 };
 
 namespace dashboard {
-constexpr int Spotlight = 1, Attention = 2;
-constexpr int Extras(int saved) { return saved < 0 ? 0 : saved & (Spotlight | Attention); }
+constexpr int Spotlight = 1, Attention = 2, Trends = 4;
+constexpr int Extras(int saved) { return saved < 0 ? 0 : saved & (Spotlight | Attention | Trends); }
 
 struct Group {
     std::wstring_view name;

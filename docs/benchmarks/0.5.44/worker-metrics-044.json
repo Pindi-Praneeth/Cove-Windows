@@ -1,0 +1,14 @@
+[
+  {
+    "resources_private_commit_bytes": 5705728.0,
+    "peak_commit_bytes": 6635520.0,
+    "peak_working_set_bytes": 32993280.0,
+    "resources_cpu_ms": 828.125
+  },
+  {
+    "resources_private_commit_bytes": 6488064.0,
+    "peak_commit_bytes": 6508544.0,
+    "peak_working_set_bytes": 33046528.0,
+    "resources_cpu_ms": 859.375
+  }
+]

@@ -70,7 +70,7 @@ inline OwnerPresentation DescribeOwner(const std::wstring& source) {
         App{L"winword",L"Microsoft Word",K::Editor},App{L"excel",L"Microsoft Excel",K::Editor},
         App{L"whatsapp",L"WhatsApp",K::Chat},App{L"msedgewebview2",L"Microsoft Edge WebView2",K::Relay},
         App{L"windowsterminal",L"Windows Terminal",K::Terminal},App{L"microsoft.photos",L"Microsoft Photos",K::App},
-        App{L"applicationframehost",L"Windows app host",K::Relay},App{L"runtimebroker",L"Windows runtime broker",K::Relay},
+        App{L"snippingtool",L"Snipping Tool",K::App},App{L"applicationframehost",L"Windows app host",K::Relay},App{L"runtimebroker",L"Windows runtime broker",K::Relay},
         App{L"rdpclip",L"Remote clipboard",K::Relay},App{L"dllhost",L"Windows COM host",K::Relay},
         App{L"svchost",L"Windows service host",K::Relay},App{L"ctfmon",L"Windows text service",K::Relay},
         App{L"textinputhost",L"Windows text input",K::Relay}})
@@ -83,6 +83,21 @@ inline std::wstring SourceShort(const std::wstring& source){
     if(p.kind==OwnerKind::Unavailable||p.kind==OwnerKind::DropUnknown||p.kind==OwnerKind::DropContext)return p.label;
     if(p.kind==OwnerKind::Relay)return p.label+L" · app unknown";
     return L"Via "+p.label;
+}
+// Compact observed-owner label only; uncertain and contextual evidence
+// remains explicitly qualified in Preview instead of a guessed card source.
+inline std::wstring SourceCardLabel(const std::wstring& source){
+    const auto p=DescribeOwner(source);
+    if(p.kind==OwnerKind::Unavailable||p.kind==OwnerKind::Relay||
+       p.kind==OwnerKind::DropUnknown||p.kind==OwnerKind::DropContext)return {};
+    const auto low=Lower(Source(source));
+    if(low==L"chrome-unverified")return {};
+    if(low==L"chrome")return L"Chrome";
+    if(low==L"msedge")return L"Edge";
+    if(low==L"winword")return L"Word";
+    if(low==L"excel")return L"Excel";
+    if(low==L"code")return L"VS Code";
+    return p.label;
 }
 inline std::wstring SourceDetail(const std::wstring& source){
     auto p=DescribeOwner(source);
@@ -97,6 +112,7 @@ inline std::wstring PackageSource(const std::wstring& family){
     const auto low=Lower(family);
     if(low==L"microsoft.windowsterminal_8wekyb3d8bbwe")return L"windowsterminal";
     if(low==L"microsoft.windows.photos_8wekyb3d8bbwe")return L"microsoft.photos";
+    if(low==L"microsoft.screensketch_8wekyb3d8bbwe")return L"snippingtool";
     return {};
 }
 // A saved notification-time owner is usable only for exactly that nonzero
@@ -133,10 +149,41 @@ inline uint64_t OwnerIconSignature(const std::wstring& source,const std::wstring
 // Historical cards can recover presentation only for a small set of
 // canonical installed apps. A label, unverified Chromium owner, drop tag or
 // arbitrary executable name is not permission to search the local filesystem.
+inline bool PackageOwnerId(std::wstring_view family,std::wstring_view id){
+    if(family.empty()||family.size()>255||id.size()>512||id.size()<=family.size()+1||
+       id[family.size()]!=L'!')return false;
+    if(Lower(std::wstring(id.substr(0,family.size())))!=Lower(std::wstring(family)))return false;
+    const auto separator=family.find_last_of(L'_');
+    if(separator==family.npos||family.size()-separator-1!=13)return false;
+    for(const auto c:id)if(!((c>=L'a'&&c<=L'z')||(c>=L'A'&&c<=L'Z')||(c>=L'0'&&c<=L'9')||c==L'.'||c==L'_'||c==L'-'||c==L'!'))return false;
+    return id.find(L'!')==family.size()&&id.find(L'!',family.size()+1)==id.npos;
+}
+inline uint64_t PackageOwnerIconSignature(const std::wstring& source,const std::wstring& id){
+    const auto kind=DescribeOwner(source).kind;
+    if(PrivateApp(source)||kind==OwnerKind::Relay||kind==OwnerKind::Unavailable||
+       kind==OwnerKind::DropContext||kind==OwnerKind::DropUnknown)return 0;
+    const auto split=id.find(L'!');
+    if(split==id.npos||!PackageOwnerId(std::wstring_view(id).substr(0,split),id))return 0;
+    uint64_t h=1099511628211ull;
+    for(wchar_t c:Lower(id))h=(h^static_cast<uint32_t>(c))*1099511628211ull;
+    return h?h:1;
+}
+// Historical cards can only recover precisely known registered package IDs.
+// New copy events use the observed package AUMID for all packaged applications.
+inline const wchar_t* InstalledOwnerPackageId(const std::wstring& key){
+    if(key==L"snippingtool")return L"Microsoft.ScreenSketch_8wekyb3d8bbwe!App";
+    if(key==L"microsoft.photos")return L"Microsoft.Windows.Photos_8wekyb3d8bbwe!App";
+    if(key==L"windowsterminal")return L"Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+    return nullptr;
+}
 inline const wchar_t* InstalledOwnerIconExe(const std::wstring& key){
     if(key==L"firefox")return L"firefox.exe";
     if(key==L"chrome"||key==L"helium")return L"chrome.exe";
     if(key==L"msedge")return L"msedge.exe";
+    if(key==L"winword")return L"WINWORD.EXE";
+    if(key==L"excel")return L"EXCEL.EXE";
+    if(key==L"code")return L"Code.exe";
+    if(key==L"rustyfiles")return L"rustyfiles.exe";
     return nullptr;
 }
 inline const wchar_t* InstalledOwnerIconSuffix(const std::wstring& key){
@@ -144,6 +191,10 @@ inline const wchar_t* InstalledOwnerIconSuffix(const std::wstring& key){
     if(key==L"chrome")return L"\\Google\\Chrome\\Application\\chrome.exe";
     if(key==L"helium")return L"\\imput\\Helium\\Application\\chrome.exe";
     if(key==L"msedge")return L"\\Microsoft\\Edge\\Application\\msedge.exe";
+    if(key==L"winword")return L"\\Microsoft Office\\root\\Office16\\WINWORD.EXE";
+    if(key==L"excel")return L"\\Microsoft Office\\root\\Office16\\EXCEL.EXE";
+    if(key==L"code")return L"\\Microsoft VS Code\\Code.exe";
+    if(key==L"rustyfiles")return L"\\RustyFiles\\rustyfiles.exe";
     return nullptr;
 }
 inline bool InstalledOwnerIconPath(const std::wstring& key,const std::wstring& path){

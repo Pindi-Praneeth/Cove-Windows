@@ -27,6 +27,33 @@ int main() {
     CHECK(Parse(L"1:60") == 0);
     CHECK(Parse(L"24:00:00") == 86400);
     CHECK(duration::TooLong(L"24:00:01"));
+    using duration::StepMinutes;
+    for (int limit : {180, 1440}) {
+        CHECK(StepMinutes(1, limit, false) == 1);
+        CHECK(StepMinutes(1, limit, true) == 5);
+        CHECK(StepMinutes(5, limit, true) == 10);
+        CHECK(StepMinutes(10, limit, true) == 15);
+        CHECK(StepMinutes(15, limit, false) == 10);
+        CHECK(StepMinutes(10, limit, false) == 5);
+        CHECK(StepMinutes(5, limit, false) == 1);
+        CHECK(StepMinutes(2, limit, true) == 5);
+        CHECK(StepMinutes(2, limit, false) == 1);
+        CHECK(StepMinutes(17, limit, true) == 20);
+        CHECK(StepMinutes(17, limit, false) == 15);
+        CHECK(StepMinutes(limit, limit, true) == limit);
+        CHECK(StepMinutes(limit, limit, false) == limit - 5);
+        for (int value = 1; value <= limit; ++value) {
+            const int down = StepMinutes(value, limit, false);
+            const int up = StepMinutes(value, limit, true);
+            CHECK(down >= 1 && down <= value);
+            CHECK(up >= value && up <= limit);
+            if (value > 1) CHECK(down < value && (down == 1 || down % 5 == 0));
+            if (value < limit) CHECK(up > value && up % 5 == 0);
+        }
+    }
+    CHECK(Parse(L"17") == 17 * 60);
+    CHECK(Parse(L"1h 17m") == 77 * 60);
+    CHECK(Parse(L"47s") == 47);
     Model m;
     m.timerCompletedAt=99;
     m.StartTimer(90);
@@ -56,5 +83,5 @@ int main() {
     m.ExtendTimer();
     CHECK(!m.timerOn && m.TimerLeft() == 0);
     CHECK(m.saved == 9);
-    puts("18 timer checks passed");
+    puts("Timer lifecycle, exact entry and Quick Actions step checks passed");
 }

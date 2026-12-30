@@ -13,9 +13,12 @@
 #include "faces_state.h"
 #include "glyphs.h"
 #include "shelf_capture_fx.h"
+#include "notice_policy.h"
 #include "mem.h"
 #include "pages.h"
 #include "cove.h"
+#include "find_icons.h"
+#include "launch_icon_art.h"
 #include "chrome.h"
 #include "starfall.h"
 #include "version.h"
@@ -246,6 +249,8 @@ bool Drawer::RenewDev() {
     coverBlur.Reset();
     coverBack.Reset();
     coverPrev.Reset();coverBlurPrev.Reset();coverBackPrev.Reset();coverTurn=false;
+    cove::launch::art::Reset();
+    cove::find_art::Reset();
     ForgetShelfArt();
     ForgetGameArt();
     ForgetCaptureArt();
@@ -399,6 +404,8 @@ void Drawer::FreeDev() {
     coverBack.Reset();
     coverPrev.Reset();coverBlurPrev.Reset();coverBackPrev.Reset();coverTurn=false; // no old-device resources
     if (mem::Now() >= mem::Tight) coverSrc.Reset(); // decoded again from the song's own bytes; with room it stays, and the drop doesn't wait for that
+    cove::launch::art::Reset();
+    cove::find_art::Reset();
     ForgetShelfArt(); // its previews belong to this device
     ForgetGameArt(); // and the games' pictures
     ForgetCaptureArt(); // and the captures'
@@ -665,20 +672,54 @@ void Drawer::SyncAccent() {
     }
 }
 
+void Drawer::NavigateHeader(int dest) {
+    if(dest<0)return;
+    navFocusRequested=dest!=Model::kPgFind&&ui.In().released;
+    SetPage(dest);
+}
+
 void Drawer::SyncTyping() {
     bool want = model.Typing() || StagePrefs::Get().capture || model.clipKeyWhich || Entry::Get().focus; // a text field, or settings waiting for a fullscreen key
     // Find acquires focus from an explicit page/field action at the frame
     // boundary, never from a repaint of a retained search query.
     if (opened && page == Model::kPgFind && model.field == Model::kFieldCommand) return;
+    // A retained draft is not keyboard ownership. External activation
+    // suspends the field until an actual text-field click requests focus.
+    if(!want){model.textFocusSuspended=false;model.ResetTextEdit();}
+    if(want&&model.textFocusSuspended)return;
     if (want == typing) return;
     typing = want;
     if (typing) { // the panel never takes focus normally, its text fields are the exception
-        typingFrom = GetForegroundWindow();
-        SetForegroundWindow(hwnd);
-        SetFocus(hwnd);
-    } else if (GetForegroundWindow() == hwnd && typingFrom && IsWindow(typingFrom)) {
-        SetForegroundWindow(typingFrom); // give the keyboard back to where it was
+        const HWND from=GetForegroundWindow();
+        if(from!=hwnd){typingFrom=from;SetForegroundWindow(hwnd);}
+        if(GetForegroundWindow()==hwnd)SetFocus(hwnd);
+        else {typing=false;typingFrom=nullptr;model.textFocusSuspended=true;}
+    } else {
+        const HWND foreground=GetForegroundWindow();
+        if(RetainCompletedEdit(foreground))return;
+        if(opened&&navFocusRequested){
+            // A pending explicit tab click retains the original return target.
+            if(!keys&&typingFrom&&typingFrom!=hwnd&&IsWindow(typingFrom))keysFrom=typingFrom;
+            typingFrom=nullptr;
+            return;
+        }
+        const HWND returnTo=std::exchange(typingFrom,nullptr);
+        if(!opened&&foreground==hwnd&&returnTo&&returnTo!=hwnd&&IsWindow(returnTo))SetForegroundWindow(returnTo);
     }
+}
+
+bool Drawer::RetainCompletedEdit(HWND foreground){
+    // An editor's Save, Done or Cancel is not an external launch or dismissal.
+    // Do not send WA_INACTIVE to ourselves by restoring the old foreground.
+    if(!opened||foreground!=hwnd)return false;
+    if(!keys&&typingFrom&&typingFrom!=hwnd&&IsWindow(typingFrom))keysFrom=typingFrom;
+    typingFrom=nullptr;keys=true;completedEditHold=true;
+    KillTimer(hwnd,kCloseTimer);
+    return true;
+}
+
+bool Drawer::HoldingCompletedEdit() const{
+    return opened&&completedEditHold&&keys&&GetForegroundWindow()==hwnd;
 }
 
 void Drawer::RefreshDeskAppearance() {
@@ -888,10 +929,7 @@ void Drawer::DrawBody(float h, float dt, float uiDt, double now) {
     if (layered) ctx->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                                        D2D1::IdentityMatrix(), reveal), nullptr);
 
-    Input local = input;
-    local.mouse = {input.mouse.x - org.x, input.mouse.y - org.y}; // mouse into panel space
-    local.pressPos = {input.pressPos.x - org.x, input.pressPos.y - org.y};
-    ui.Begin(*canvas, local, uiDt, now,model.InstantMotion());
+    ui.Begin(*canvas, BodyInput(org), uiDt, now,model.InstantMotion());
     if(tourStep>=0&&(newsView||model.alarms.Ringing()))TourEnd();
     if(newsView||model.alarms.Ringing())tourClosing=false;
     bool touring=tourStep>=0; // an inline guide, not a modal; real controls stay live
@@ -934,15 +972,14 @@ void Drawer::DrawBody(float h, float dt, float uiDt, double now) {
     const auto tourBand=Rect(14,navH,panelW-28,coachH);
     const D2D1_RECT_F rails = {18, kTopRail+12, panelW-18, panelH-18};
     const bool wantSides=model.SideNavigation(panelW);
+    const float previousNavPose=sideNavProgress;
     const bool navMotion=cove::StepSideNav(sideNavProgress,wantSides,model.InstantMotion(),dt);
-    if(navMotion)ui.Wake();
+    // Frame() computes the drawer width before this render advances the pose.
+    // The endpoint needs a follow-up frame so the compact native region can settle.
+    if(navMotion||previousNavPose!=sideNavProgress)ui.Wake();
     const float navMix=anim::SoftStep(sideNavProgress);
     PageCtx header{ui, model, shellNow, mediaNow, nullptr, nullptr, 1, {14, 0, panelW-14, navH}};
-    int dest = cove::Header(header, page,model.contextualIsland?&rails:nullptr,sideNavProgress);
-    if (dest >= 0) {
-        if (dest != Model::kPgFind && ui.In().released) navFocusRequested = true;
-        SetPage(dest);
-    }
+    NavigateHeader(cove::Header(header,page,model.contextualIsland?&rails:nullptr,sideNavProgress));
     completionFrames=false;
     DrawCompletion(panelW/2,kTopRail+5.f,opened && !covered && !sheetUp && !shelfMainCueAt);
     if(completionFrames)ui.Wake();
@@ -1025,7 +1062,7 @@ void Drawer::DrawBody(float h, float dt, float uiDt, double now) {
     if (under > 0.001f) { // a sheet that has taken over hides the page, skip drawing it
         switch (page) {
         case Model::kPgClassic: DrawHome(pc); break;
-        case Model::kPgHome: case Model::kPgToday: case Model::kPgLaunch: case Model::kPgScenes: case Model::kPgControls: case Model::kPgFind: cove::Page(pc, page); break;
+        case Model::kPgHome: case Model::kPgToday: case Model::kPgLaunch: case Model::kPgScenes: case Model::kPgControls: case Model::kPgLinks: case Model::kPgFind: cove::Page(pc, page); break;
         case Model::kPgMedia: DrawMedia(pc); break;
         case Model::kPgSystem: DrawSys(pc); break;
         case Model::kPgNetwork: DrawNet(pc); break;
@@ -1037,6 +1074,7 @@ void Drawer::DrawBody(float h, float dt, float uiDt, double now) {
         }
     }
     if (fading) ctx->PopLayer();
+    model.SetPerformanceDemand(pc.performanceGpuVisible && opened && !hidden && !Unseen() && !covered && !sheetUp && pageT>=1 && under>.99f && pc.wantPage<0);
     model.SetDashboardDemand(sys::dashboard::Demand(pc.dashboardVisible, opened && !hidden && !Unseen(),
         page == Model::kPgClassic && pageT >= 1 && pc.wantPage < 0,
         covered || sheetUp || under <= .99f, model.dashboardEdit));
@@ -1119,7 +1157,9 @@ void Drawer::DrawBody(float h, float dt, float uiDt, double now) {
     DrawHint(h);
     if (pc.wantFindFocus) findFocusRequested = true;
     if (pc.wantSettingsUri) pendingSettingsUri = pc.wantSettingsUri;
-    if (pc.wantClose && Pinned()) { // pinned: the sheets and the keyboard go, the panel stays
+    if (cove::launch::ValidUrl(pc.wantWebUri)) pendingWebUri = std::move(pc.wantWebUri);
+    if(page==Model::kPgFind&&model.pickPending)pc.wantClose=true;
+        if (pc.wantClose && Pinned()) { // pinned: the sheets and the keyboard go, the panel stays
         model.CloseBt();
         model.CloseWifi();
         model.CloseSettings();
@@ -1136,7 +1176,7 @@ void Drawer::DrawBody(float h, float dt, float uiDt, double now) {
     if(pc.wantCompose==PageCtx::NewTask&&page==Model::kPgToday){
         model.field=Model::kFieldTodo;model.fieldEdit.clear();Redraw();
     }else if(pc.wantCompose==PageCtx::NewNote&&page==Model::kPgShelf){
-        model.shelfField=Model::kShelfNote;model.shelfNoteFor=0;model.shelfEdit.clear();Redraw();
+        ShelfEnter(model,false);model.shelfField=Model::kShelfNote;model.shelfNoteFor=0;model.shelfEdit.clear();Redraw();
     }
     if (model.covePage >= 0) { int nextPage = model.covePage; model.covePage = -1; SetPage(nextPage); }
 }
@@ -1259,7 +1299,7 @@ void Drawer::DrawHint(float h) {
     canvas->Text(hintText, pill, Weight::Medium, 12, t.text.Alpha(hintFade), Align::Center);
 }
 
-void Drawer::DrawCompletion(float x,float y,bool available) {
+void Drawer::DrawCompletion(float x,float y,bool available,float flank) {
     if(!completion.start)return;
     const auto stamp=completion.kind==finish::Kind::Timer ? model.timerCompletedAt :
         completion.kind==finish::Kind::Focus ? model.focusCompletedAt : completion.start;
@@ -1268,47 +1308,65 @@ void Drawer::DrawCompletion(float x,float y,bool available) {
         stamp,model.InstantMotion() || model.HighContrast());
     if(phase.opacity<=0)return;
     completionFrames=phase.moving;
-    DrawCompletionSparks(*canvas,shellNow.accentHi,x,y,phase);
+    DrawCompletionSparks(*canvas,shellNow.accentHi,x,y,phase,flank);
 }
 
 void Drawer::DrawPeek(float h) {
     const Theme& t = shellNow;
     const float gap = FloatingNotice() ? NoticeTop(h) : 0.f;
-    float a = anim::Clamp01((h - gap - 26) / 30); // fade text in as banner drops
-    if (a <= 0) return;
+    if (h-gap <= 26.f) {peekActR={};return;}
     D2D1_RECT_F area = edgeNow == 0 ? Rect(insetX + cfg.fillet + 14, gap, CW() - 28, h-gap) : edgeNow == 1 ? Rect(gap, cfg.fillet, h-gap, CH()) : Rect(winH - h, cfg.fillet, h-gap, CH()); // visible part
-    float cx = (area.left + area.right) / 2 + (Side() ? 60 : 0), cy = Side() ? area.top + 70 : (area.top + area.bottom) / 2; // sidebar: near the top
-    constexpr float kArtPx = 36, kArtR = 9; // a game's picture, the size of the icon's dot
     ID2D1Bitmap* art = peekCover.empty() && peekExe.empty() ? nullptr : GameArt(*canvas, peekCover, peekExe);
-    if (art) canvas->Image(art, Rect(cx - 112 - kArtPx / 2, cy - kArtPx / 2, kArtPx, kArtPx), kArtR, a);
+    const auto l=sys::notice::Fit(Width(area),Height(area),Side(),!peekTitle.empty(),!peekDetail.empty(),peekAct!=kActNone,art!=nullptr);
+    const float a=sys::notice::Opacity(Width(area),Height(area),Side(),peekAct!=kActNone,art!=nullptr);
+    if(!l.show||a<=0){peekActR={};return;}
+    if(peekCompletionNotice&&peekAct==kActNone&&!art){
+        // Completion feedback is a centered moment, not a left-leading toast.
+        // Keep the placement after the short celebration has expired.
+        const float w=Width(area),mid=(area.left+area.right)/2.f,cy=(area.top+area.bottom)/2.f;
+        const float pad=8.f,available=(std::max)(0.f,w-2.f*pad);
+        const bool two=!peekTitle.empty()&&!peekDetail.empty();
+        constexpr float iconD=18.f,iconGap=6.f;
+        const float titleW=(std::min)(canvas->Measure(peekTitle,Weight::Semi,14.5f),
+                                    (std::max)(0.f,available-iconD-iconGap-1.f));
+        const float groupW=titleW+iconD+iconGap;
+        const float detailW=(std::min)(canvas->Measure(peekDetail,Weight::Regular,12.5f),available);
+        const float top=cy-(two?18.f:10.f);
+        if(!peekTitle.empty()){
+            const float left=mid-groupW/2.f;
+            canvas->Icon(peekIcon?peekIcon:glyph::Timer,{left+iconD/2.f,top+10.f},iconD,t.accentHi.Alpha(a));
+            canvas->Text(peekTitle,Rect(left+iconD+iconGap,top,titleW+1.f,20.f),Weight::Semi,14.5f,t.text.Alpha(a),Align::Center);
+        }
+        if(!peekDetail.empty())
+            canvas->Text(peekDetail,Rect(area.left+pad,two?top+20.f:top,available,18.f),Weight::Regular,12.5f,t.textDim.Alpha(a),Align::Center);
+        const float flank=(std::max)(groupW,detailW)/2.f+5.f;
+        // Spark lines span up to 38.5 DIP beyond the flank. Avoid clipping in
+        // a short side island as it opens; the centered message still shows.
+        if(h-gap>=56.f&&w/2.f>=flank+40.f)DrawCompletion(mid,cy,true,flank);
+        peekActR={};return;
+    }
+    const float ix=area.left+l.iconX, iy=area.top+l.iconY, d=l.iconD;
+    if(art)canvas->Image(art,Rect(ix-d/2.f,iy-d/2.f,d,d),8.f,a);
     else {
-        canvas->Dot({cx - 112, cy}, 17, t.accent.Alpha(0.18f * a));
-        canvas->Icon(peekIcon ? peekIcon : glyph::Timer, {cx - 112, cy}, 21, t.accentHi.Alpha(a), true);
+        canvas->Dot({ix,iy},d/2.f,t.accent.Alpha(.18f*a));
+        canvas->Icon(peekIcon?peekIcon:glyph::Timer,{ix,iy},18.f,t.accentHi.Alpha(a),true);
     }
-    if(h-gap>=56)DrawCompletion(cx,cy+21.f,true);
-    float textW = (std::min)(340.0f, (std::max)(60.0f, area.right - (cx - 84) - 16.0f));
-    if (peekAct != kActNone) { // its one chip: on the right along the top, under the words on a side
-        constexpr float kChipW = 104, kChipH = 26, kChipGap = 8, kChipBelow = 26;
-        const D2D1_RECT_F chip = Side() ? Rect(cx - 84, cy + kChipBelow, kChipW, kChipH) : Rect(cx - 84 + textW - kChipW, cy - kChipH / 2, kChipW, kChipH);
-        if (!Side()) textW = (std::max)(60.0f, textW - kChipW - kChipGap);
-        canvas->Fill(chip, kChipH / 2, t.track.Mix(t.cardHi, peekActHot ? 0.65f : 0.35f).Alpha(a));
-        canvas->Stroke(chip, kChipH / 2, (peekActHot ? t.accent.Alpha(0.55f) : t.hairTop).Alpha(a), 1);
-        canvas->Text(peekAct == kActNotGame ? L"Not a game" : L"Record", chip, Weight::Medium, 11.5f, t.text.Alpha(a), Align::Center); // read out as the chip's own words
+    if(h-gap>=56)DrawCompletion((area.left+area.right)/2.f,iy+21.f,true);
+    const auto box=[&](sys::notice::Box r){return Rect(area.left+r.x,area.top+r.y,r.w,r.h);};
+    if (peekAct != kActNone) {
+        const auto chip=box(l.chip);
+        canvas->Fill(chip,l.chip.h/2.f,t.track.Mix(t.cardHi,peekActHot?.65f:.35f).Alpha(a));
+        canvas->Stroke(chip,l.chip.h/2.f,(peekActHot?t.accent.Alpha(.55f):t.hairTop).Alpha(a),1);
+        canvas->Text(peekAct==kActNotGame?L"Not a game":L"Record",chip,Weight::Medium,11.5f,t.text.Alpha(a),Align::Center);
         D2D1_MATRIX_3X2_F xf{};
-        ctx->GetTransform(&xf); // the pill is drawn turned to its edge: the tap comes in window dips
-        const D2D1::Matrix3x2F& m = *D2D1::Matrix3x2F::ReinterpretBaseType(&xf);
-        const D2D1_POINT_2F p0 = m.TransformPoint({chip.left, chip.top}), p1 = m.TransformPoint({chip.right, chip.bottom});
-        peekActR = {(std::min)(p0.x, p1.x), (std::min)(p0.y, p1.y), (std::max)(p0.x, p1.x), (std::max)(p0.y, p1.y)};
-        hand = peekActHot;
+        ctx->GetTransform(&xf);
+        const D2D1::Matrix3x2F& m=*D2D1::Matrix3x2F::ReinterpretBaseType(&xf);
+        const auto p0=m.TransformPoint({chip.left,chip.top}),p1=m.TransformPoint({chip.right,chip.bottom});
+        peekActR={(std::min)(p0.x,p1.x),(std::min)(p0.y,p1.y),(std::max)(p0.x,p1.x),(std::max)(p0.y,p1.y)};
+        hand=peekActHot;
     }
-    if (peekDetail.empty()) {
-        canvas->Text(peekTitle, Rect(cx - 84, cy - 11, textW, 22), Weight::Medium, 15, t.text.Alpha(a));
-    } else if (peekTitle.empty()) {
-        canvas->Text(peekDetail, Rect(cx - 84, cy - 9, textW, 18), Weight::Light, 12.5f, t.textDim.Alpha(a));
-    } else {
-        canvas->Text(peekTitle, Rect(cx - 84, cy - 19, textW, 20), Weight::Medium, 14.5f, t.text.Alpha(a));
-        canvas->Text(peekDetail, Rect(cx - 84, cy + 2, textW, 18), Weight::Light, 12.0f, t.textDim.Alpha(a));
-    }
+    if(!peekTitle.empty())canvas->Text(peekTitle,box(l.heading),Weight::Semi,14.5f,t.text.Alpha(a));
+    if(!peekDetail.empty())canvas->Text(peekDetail,box(l.detail),Weight::Regular,12.5f,t.textDim.Alpha(a));
 }
 
 void Drawer::DrawAlarmRing(float h) {

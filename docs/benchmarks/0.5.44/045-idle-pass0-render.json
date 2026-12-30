@@ -1,0 +1,16 @@
+{
+  "drawer_presents": 0,
+  "pill_presents": 49,
+  "host_second_ticks": 38,
+  "media_fixture": "media-disabled",
+  "warmup_seconds": 24,
+  "postwarm_drawer_presents": 0,
+  "postwarm_hidden_drawer_presents": 0,
+  "postwarm_drawer_fast": 0,
+  "postwarm_drawer_ambient": 0,
+  "postwarm_drawer_still": 0,
+  "postwarm_pill_presents": 1,
+  "postwarm_pill_moving": 0,
+  "postwarm_pill_bars": 0,
+  "postwarm_pill_still": 1
+}

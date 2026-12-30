@@ -122,8 +122,8 @@ public:
     ~Bright();
     Bright(const Bright&) = delete;
     Bright& operator=(const Bright&) = delete;
-    void ReadAsync(HWND notify, UINT msg);  // posts msg with percent in wparam, -1 if unknown
-    void Set(int percent);  // non-blocking, latest value wins
+    UINT_PTR ReadAsync(HWND notify, UINT msg);  // wparam: percent or -1; lparam: request generation
+    UINT_PTR Set(int percent, HWND notify, UINT msg); // nonblocking, newest value confirmed after the burst
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;
@@ -228,6 +228,7 @@ std::wstring ClipText(); // clipboard text, empty if none
 void SaveNum(const wchar_t* name, int value);
 std::wstring ReadText(const wchar_t* name); // empty if missing
 void SaveText(const wchar_t* name, const std::wstring& value);
+bool TrySaveText(const wchar_t* name, const std::wstring& value);
 
 struct Screen {
     std::wstring name; // device name, e.g. \\.\DISPLAY2, how a pick is remembered

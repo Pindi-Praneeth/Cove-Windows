@@ -7,6 +7,21 @@ namespace duration {
 constexpr int kMaxSec = 24 * 60 * 60; // a day: the longest countdown still fits its place on the page
 constexpr size_t kMaxChars = 24;
 
+// Quick Actions step between the nearest preset boundaries; direct entry
+// still accepts every whole minute, including non-multiples of five.
+constexpr int StepMinutes(int minutes, int limit, bool increase) {
+    if (limit <= 1) return 1;
+    if (minutes < 1) minutes = 1;
+    if (minutes > limit) minutes = limit;
+    if (increase) {
+        const int next = (minutes / 5 + 1) * 5;
+        return next < limit ? next : limit;
+    }
+    const int previous = ((minutes - 1) / 5) * 5;
+    return previous > 1 ? previous : 1;
+}
+
+
 inline bool Digit(wchar_t c) { return c >= L'0' && c <= L'9'; }
 
 inline long long FromClock(const std::wstring& s) { // m:ss or h:mm:ss, read the way the countdown shows them; no cap, Parse applies it

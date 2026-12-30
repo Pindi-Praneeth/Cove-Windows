@@ -1,3 +1,4 @@
+#include "text_entry.h"
 // The tools page's to-do list and server monitor: a field on top, the rows under it, scrolled when they don't fit.
 #include <algorithm>
 #include <cmath>
@@ -19,7 +20,8 @@ void Field(PageCtx& p, const D2D1_RECT_F& r, int kind, const wchar_t* hint) { //
     const Theme& t = p.shell;
     Model& m = p.m;
     bool typing = m.field == kind;
-    Ui::Hit h = ui.Button(Ui::Id("ls.field", kind), r);
+    const auto id=Ui::Id("ls.field",kind);
+    Ui::Hit h=ui.Button(id,r);ui.MarkText(id);
     float hov = ui.Smooth(Ui::Id("ls.field", kind + 10), h.hover || typing ? 1.0f : 0, 16);
     c.Fill(r, Height(r) / 2, t.track.Mix(t.cardHi, 0.3f + 0.3f * hov));
     c.Stroke(r, Height(r) / 2, typing ? t.accent.Alpha(0.8f) : t.hairTop, 1);
@@ -31,13 +33,11 @@ void Field(PageCtx& p, const D2D1_RECT_F& r, int kind, const wchar_t* hint) { //
             int seconds = duration::Parse(m.fieldEdit);
             c.Text(seconds ? fmt::Clock(seconds) : duration::TooLong(m.fieldEdit) ? L"24h at most" : L"Not a time", {r.right - 14 - kReadW, r.top, r.right - 14, r.bottom}, Weight::Medium, 12, seconds ? t.accentHi : kDown, Align::Right);
         }
-        bool caret = (int)(ui.Now() * 2) % 2 == 0;
-        c.Text(m.fieldEdit + (caret ? L"|" : L""), text, Weight::Regular, 12.5f, t.text);
-        ui.KeepAlive(); // the caret blinks
+        cove::text_entry::Draw(ui,t,id,text,m.fieldEdit,m.EditFor(kind),!m.textFocusSuspended,hint,Weight::Regular,12.5f);
     } else {
         c.Text(hint, text, Weight::Light, 12, t.textLow);
     }
-    if (h.clicked && !typing) {m.field = kind; m.fieldEdit.clear(); ui.Wake();}
+    if (h.clicked && !typing) {m.field = kind; m.fieldEdit.clear(); m.ResetTextEdit();ui.Wake();}
     ui.Name(hint);
 }
 
@@ -66,21 +66,12 @@ void QuickTodo(PageCtx& p,const D2D1_RECT_F& r){
     // list fields retain their original styling and shared model behavior.
     const bool explicitAdd=Width(r)>=88.f;
     const auto field=Rect(r.left,r.top,Width(r)-(explicitAdd?27.f:0.f),Height(r));
-    ui.Button(id,field);ui.Name(L"Task name",m.fieldEdit);
+    ui.Button(id,field);ui.MarkText(id);ui.Name(L"Task name",m.fieldEdit);
     c.Fill(field,6,t.track);
     c.Stroke(field,6,t.accent.Alpha(.65f),1);
     const auto text=Rect(field.left+7,field.top,Width(field)-13,Height(field));
-    if(m.fieldEdit.empty()){
-        const wchar_t* hint=c.Measure(L"Type task · Enter",Weight::Regular,11.5f)<=Width(text)?L"Type task · Enter":L"Type task";
-        c.Text(full?L"Task list full":hint,text,Weight::Regular,11.5f,t.textDim);
-    }else{
-        c.Text(m.fieldEdit,text,Weight::Regular,12,t.text);
-        if(static_cast<int>(ui.Now()*2)%2==0){
-            const float cursor=(std::min)(text.right-1,text.left+c.Measure(m.fieldEdit,Weight::Regular,12)+1);
-            c.Line({cursor,text.top+5},{cursor,text.bottom-5},t.accentHi,1);
-        }
-    }
-    ui.KeepAlive();
+    cove::text_entry::Draw(ui,t,id,text,m.fieldEdit,m.EditFor(Model::kFieldTodo),!m.textFocusSuspended,
+        full?L"Task list full":L"Type task - Enter",Weight::Regular,12.f);
     if(explicitAdd){
         const bool valid=!full&&m.fieldEdit.find_first_not_of(L" \t")!=std::wstring::npos;
         if(w::IconBtn(ui,t,Ui::Id("cv.agenda.add"),{r.right-12,(r.top+r.bottom)/2},24,glyph::Check,14,valid)&&valid){
@@ -102,14 +93,14 @@ void TimerField(PageCtx& p, const D2D1_RECT_F& r) {
 void MinutesField(PageCtx& p,const D2D1_RECT_F& r,int kind,int value,int limit) {
     auto& m=p.m; auto& c=p.ui.C();const auto& t=p.shell;
     bool typing=m.field==kind;
-    auto hit=p.ui.Button(Ui::Id("cv.minutes",kind),r);
+    const auto id=Ui::Id("cv.minutes",kind);
+    auto hit=p.ui.Button(id,r);p.ui.MarkText(id);
     p.ui.Name(kind==Model::kFieldQuickTimer?L"Type timer minutes":kind==Model::kFieldQuickFocus?L"Type focus minutes":L"Type break minutes");
     bool valid=!typing || (duration::Parse(m.fieldEdit)>0 && duration::Parse(m.fieldEdit)%60==0 && duration::Parse(m.fieldEdit)/60<=limit);
     c.Fill(r,6,t.track);
     c.Stroke(r,6,typing?(valid?t.accent:kDown):t.hairTop,1);
-    bool caret=typing && (int)(p.ui.Now()*2)%2==0;
-    c.Text(typing?m.fieldEdit+(caret?L"|":L""):std::to_wstring(value)+L"m",r,Weight::Medium,12,t.text,Align::Center);
-    if(typing)p.ui.KeepAlive();
+    if(typing)cove::text_entry::Draw(p.ui,t,id,Inset(r,4,0),m.fieldEdit,m.EditFor(kind),!m.textFocusSuspended,L"",Weight::Medium,12);
+    else c.Text(std::to_wstring(value)+L"m",r,Weight::Medium,12,t.text,Align::Center);
     if(hit.clicked && !typing){m.field=kind;m.fieldEdit.clear();p.ui.Wake();}
 }
 

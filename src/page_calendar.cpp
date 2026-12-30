@@ -157,16 +157,22 @@ void Hero(PageCtx& p, const Frame& f, const SYSTEMTIME& now) { // today, huge, i
     const sys::Wx& wx = p.m.wx;
     if (!p.m.WeatherOn() || !wx.valid) return;
     D2D1_RECT_F card = f.pill; // the weather where the sheets keep their main button; a click shows the days ahead
-    Ui::Hit wh = wx.nDays > 0 ? p.ui.Button(Ui::Id("cal.wx"), {card.left,card.top,card.right,card.bottom-14}) : Ui::Hit{};
+    const bool detail=p.m.calForecast&&wx.nDays>0;
+    const float footer=detail?0.f:19.f;
+    Ui::Hit wh = wx.nDays > 0 ? p.ui.Button(Ui::Id("cal.wx"), {card.left,card.top,card.right,card.bottom-footer}) : Ui::Hit{};
     if (wh.clicked) p.m.calForecast = !p.m.calForecast;
     float sel = p.ui.Smooth(Ui::Id("cal.wx", 1), p.m.calForecast ? 1.0f : wh.hover ? 0.5f : 0, 14);
-    c.Fill(card, Height(card) / 2, t.accent.Alpha(0.16f + 0.16f * sel));
-    c.Stroke(card, Height(card) / 2, t.accentHi.Alpha(0.35f + 0.35f * sel), 1);
-    float cy = (card.top + card.bottom) / 2;
-    c.Icon(fmt::WxIcon(wx.code, wx.isDay), {card.left + 24, cy}, 22, t.accentHi, true);
-    c.Text(fmt::Temp(wx.tempC, (p.m.fahr != 0)), Rect(card.left + 44, card.top, 56, Height(card)-14), Weight::Semi, 15, t.text);
-    c.Text(fmt::WxText(wx.code), Rect(card.left + 94, card.top, Width(card) - 106, Height(card)-14), Weight::Light, 12, t.textDim);
-    weather_credit::Link(p.ui, Ui::Id("cal.weather.credit"), Rect(card.left + 44, card.bottom - 14, Width(card) - 52, 13), t.accentHi, true, 10.f);
+    if(wh.hover&&sel>0)c.Fill({card.left,card.top,card.right,card.bottom-footer},8,t.track.Alpha(sel));
+    // Center every icon/text element in the clickable forecast row, not in
+    // the extra attribution footer. The hover plate and glyph must agree.
+    const float rowH=(std::max)(0.f,Height(card)-footer);
+    const float cy=card.top+rowH*.5f;
+    const float iconSize=(std::min)(22.f,(std::max)(0.f,rowH-4.f));
+    if(iconSize>0)c.Icon(fmt::WxIcon(wx.code, wx.isDay), {card.left + 24, cy}, iconSize, t.accentHi, true);
+    c.Text(fmt::Temp(wx.tempC, (p.m.fahr != 0)), Rect(card.left + 44, card.top, 48, rowH), Weight::Semi, 15, t.text);
+    c.Text(fmt::WxText(wx.code), Rect(card.left + 94, card.top, (std::max)(0.f,Width(card)-106), rowH), Weight::Light, 12, t.textDim);
+    if(!(p.m.calForecast&&wx.nDays>0))
+        weather_credit::Link(p.ui,Ui::Id("cal.weather.credit"),Rect(card.left+44,card.bottom-19,Width(card)-52,19),t.textDim,true,11.f);
 }
 
 }
@@ -197,7 +203,7 @@ void Forecast(PageCtx& p, const D2D1_RECT_F& list) { // the hours and days ahead
 
     float top = list.top + 46;
     c.TextSp(L"NEXT HOURS", Rect(list.left + 4, top, 120, 14), Weight::Medium, 10, t.textLow, 1.4f);
-    weather_credit::Link(ui, Ui::Id("cal.forecast.credit"), Rect(list.left+124,top,Width(list)-128,14), t.accentHi, true, 10.f, Align::Right);
+    weather_credit::Link(ui, Ui::Id("cal.forecast.credit"), Rect(list.left+124,top-4,Width(list)-128,22), t.textDim, true, 11.f, Align::Right);
     float cw = Width(list) / (std::max)(1, wx.nHours);
     for (int i = 0; i < wx.nHours; ++i) {
         const sys::WxHour& h = wx.hours[i];

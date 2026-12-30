@@ -1,3 +1,4 @@
+#include "text_entry.h"
 // The shelf's overlays: a card open full size (stacks with their files to pick from), the right-click and clear menus,
 // the note being typed, and what every action does.
 #include <cmath>
@@ -15,7 +16,7 @@ namespace shelfui {
 namespace {
 
 using K = sys::ShelfKind;
-constexpr float kMenuW = 206, kMenuRow = 27, kMenuRowMin = 21, kMenuPad = 6, kMenuSep = 9, kMenuCap = 24;
+constexpr float kMenuW = 206, kMenuRow = 27, kMenuPad = 6, kMenuSep = 9, kMenuCap = 24;
 constexpr float kHeadH = 58, kBarH = 30, kBarGap = 8; // the preview's title row and its row of actions
 constexpr float kPillPad = 14;
 constexpr float kTile = 104, kDocTileH=112; // compact file tiles in the same preview
@@ -112,7 +113,7 @@ std::vector<Entry> Entries(const Model& m, const sys::ShelfItem& it) {
     e.push_back({it.note.empty() ? L"Add note" : L"Edit note", kNote, false, true});
     e.push_back({it.pinned ? L"Unpin" : L"Pin", kPin});
     e.push_back({it.Stack()?L"Open stack":L"Preview", kPreview});
-    e.push_back({L"Delete", kDelete, true, true});
+    e.push_back({L"Remove card", kDelete, true, true});
     return e;
 }
 
@@ -125,7 +126,7 @@ void Header(PageCtx& p, const D2D1_RECT_F& r, const sys::ShelfItem& it, bool liv
     Canvas& c = ui.C();
     const Theme& t = p.shell;
     View& v = V();
-    if (w::IconBtn(ui, t, Ui::Id("sh.pv.close"), {r.left + 22, r.top + 23}, 32, glyph::Close, 19, live)) v.preview = 0;
+    if(w::IconBtn(ui,t,Ui::Id("sh.pv.close"),{r.left+22,r.top+23},32,glyph::Close,19,live)){v.preview=0;v.stackSelectMode=false;v.stackMarquee.End();ui.Wake();}
     float right = r.right - 12;
     uint32_t pin = Ui::Id("sh.pv.pin");
     D2D1_RECT_F pr = Rect(right - 32, r.top + 7, 32, 32);
@@ -134,9 +135,19 @@ void Header(PageCtx& p, const D2D1_RECT_F& r, const sys::ShelfItem& it, bool liv
     c.Dot({pr.left + 16, pr.top + 16}, 15, t.accent.Alpha(0.2f * lit).Mix(t.text.Alpha(0.09f), h.hover ? 0.5f : 0));
     PinMark(c, {pr.left + 16, pr.top + 16}, 15, t.textDim.Mix(t.accentHi, lit));
     if (h.clicked) Do(p, it.id, kPin);
-    D2D1_RECT_F title = {r.left + 46, r.top + 6, pr.left - 8, r.top + 26};
+    float titleRight=pr.left-8;
+    if(it.Stack()){
+        auto sr=Rect(pr.left-72,r.top+10,66,26);
+        if(sheet::Act(ui,t,Ui::Id("sh.pv.select.mode"),sr,v.stackSelectMode?L"Done":L"Select",v.stackSelectMode,false,live&&!v.stackMarquee.active)){
+            v.stackSelectMode=!v.stackSelectMode;ui.Wake();
+        }
+        if(live&&!v.stackMarquee.active){ui.Name(v.stackSelectMode?L"Finish file selection":L"Select files by dragging");ui.Mark(Ui::Role::Toggle,v.stackSelectMode);}
+        titleRight=sr.left-8;
+    }
+    D2D1_RECT_F title={r.left+46,r.top+6,titleRight,r.top+26};
     c.Text(it.Name(), title, Weight::Medium, 14, t.text);
-    std::wstring sub = (it.Long() ? LongDetail(it) : Detail(it)) + (it.count > 1 ? L"  ·  added " + std::to_wstring(it.count) + L" times" : L"");
+    std::wstring sub=it.Stack()?std::wstring(L"Stack"):it.Long()?LongDetail(it):Detail(it);
+    if(it.count>1)sub+=L"  ·  added "+std::to_wstring(it.count)+L" times";
     if(it.Stack()){
         const auto selected=Picked(v);
         if(!selected.empty()){
@@ -156,7 +167,8 @@ void Header(PageCtx& p, const D2D1_RECT_F& r, const sys::ShelfItem& it, bool liv
             }
         }
     }
-    c.Text(sub, {title.left, title.bottom, title.right, title.bottom + 16}, Weight::Light, 11, t.textDim);
+    if(it.Stack()&&v.stackSelectMode&&std::none_of(v.picks.begin(),v.picks.end(),[](bool x){return x;}))sub=L"Drag across files";
+    c.Text(sub,{title.left,title.bottom,title.right,title.bottom+16},Weight::Light,11,t.textDim);
     DrawSourceIcon(c,p.m,it.sourceApp,{title.left+6.f,title.bottom+24},12,t.textDim);
     c.Text(sys::shelfmeta::SourceDetail(it.sourceApp),{title.left+14,title.bottom+16,title.right,title.bottom+32},Weight::Regular,10.5f,t.textDim);
 }
@@ -298,49 +310,73 @@ void Single(PageCtx& p, const D2D1_RECT_F& b, const sys::ShelfItem& it) { // one
     if (!f.owned) Para(c, f.path, Rect(x, b.top + 56, b.right - x, Height(b) - 56), Weight::Light, 12, t.textDim, it.id << 4 | 12);
 }
 
-void StackView(PageCtx& p, const D2D1_RECT_F& b, const sys::ShelfItem& it, bool live) { // every file of a stack, to pick from or carry out
+void StackView(PageCtx& p,const D2D1_RECT_F& bounds,const sys::ShelfItem& it,bool live){
+    const float pad=Width(bounds)<300.f?4.f:8.f;
+    const auto b=Inset(bounds,pad,pad); // every file of a stack, to pick from or carry out
     Ui& ui = p.ui;
     Canvas& c = ui.C();
     const Theme& t = p.shell;
     View& v = V();
-    if (v.picks.size() != it.files.size()) v.picks.assign(it.files.size(), false);
+    if(Height(b)<=1||Width(b)<=30)return;
+    c.Fill(bounds,12,Recessed(t,Solid(t)));
+    if(theme::Contrast())c.Stroke(Inset(bounds,1,1),12,t.hairTop,1.f);
+    if(v.picks.size()!=it.files.size())v.picks.assign(it.files.size(),false);
+    if(v.stackMarqueeOwner!=it.id||v.stackMarqueeVersion!=p.m.shelf.Version()){
+        if(v.stackMarquee.active)std::fill(v.picks.begin(),v.picks.end(),false);
+        if(v.stackMarqueeOwner!=it.id)v.stackSelectMode=false;
+        v.stackMarquee.End();v.stackMarqueeOwner=it.id;v.stackMarqueeVersion=p.m.shelf.Version();
+    }
     const bool grid=it.kind==K::Image;
     const int cols=grid?(std::max)(2,(int)((Width(b)+kGap)/(kTile+kGap))):
         cove::ShelfDocumentColumns(Width(b));
     const int rows=((int)it.files.size()+cols-1)/cols;
-    const float wide=(Width(b)-(cols-1)*kGap)/cols;
-    const float ch=grid?(std::min)(wide,kTile):kDocTileH;
+    // Reserve one rail lane across the whole stack, not a different card
+    // width on overflow. DocumentColumns already accounts for the lane.
+    const float cw=(std::max)(1.f,(Width(b)-14.f-(cols-1)*kGap)/cols);
+    const float ch=grid?(std::min)(cw,kTile):kDocTileH;
     const float content=rows*(ch+kGap)-kGap;
-    const float cw=(std::max)(1.f,wide-(content>Height(b)?14.f/cols:0.f));
-    float off = sheet::Scroll(ui, "sh.pv.scroll", v.pvScroll, b, content, live && !v.carry);
+    float off=sheet::Scroll(ui,"sh.pv.scroll",v.pvScroll,b,content,live&&!v.carry&&!v.stackMarquee.active);
+    bool marqueeOwn=false;
+    if(v.stackMarquee.active||(ui.In().pressed&&live&&!v.carry)){
+        cove::shelfselect::Selection selected;
+        std::vector<cove::shelfselect::Tile> tiles;tiles.reserve(it.files.size());
+        for(size_t i=0;i<it.files.size();++i){
+            if(v.picks[i])selected.insert(i+1);
+            const auto r=Rect(b.left+(i%cols)*(cw+kGap),b.top+(i/cols)*(ch+kGap),cw,ch);
+            tiles.push_back({i+1,SelectionBox(r)});
+        }
+        marqueeOwn=UpdateMarquee(p,v.stackMarquee,selected,tiles,b,"sh.pv.marquee",v.pvScroll,off,"sh.pv.scroll",live&&!v.carry,content>Height(b),v.stackSelectMode,content);
+        if(marqueeOwn)for(size_t i=0;i<v.picks.size();++i)v.picks[i]=selected.contains(i+1);
+    }
+    const bool tileLive=live&&!marqueeOwn;
     D2D1_POINT_2F ms = ui.In().mouse, ps = ui.In().pressPos;
     c.PushClip(b);
     for (size_t i = 0; i < it.files.size(); ++i) {
         D2D1_RECT_F r = Rect(b.left + (i % cols) * (cw + kGap), b.top - off + (i / cols) * (ch + kGap), cw, ch);
         if (r.bottom < b.top || r.top > b.bottom) continue;
         uint32_t id = Ui::Id("sh.pv.file", (int)i);
-        Ui::Hit h = live && !v.carry ? ui.Button(id, {r.left, (std::max)(r.top, b.top), r.right, (std::min)(r.bottom, b.bottom)}) : Ui::Hit{};
-        if (ui.IsActive(id) && ui.In().down && !v.carried && std::hypot(ms.x - ps.x, ms.y - ps.y) > kDragStart) {
+        Ui::Hit h = tileLive && !v.carry ? ui.Button(id, {r.left, (std::max)(r.top, b.top), r.right, (std::min)(r.bottom, b.bottom)}) : Ui::Hit{};
+        if (tileLive&&!v.stackSelectMode&&ui.IsActive(id) && ui.In().down && !v.carried && std::hypot(ms.x - ps.x, ms.y - ps.y) > kDragStart) {
             v.carry = it.id; // a file carried out of the stack: off the list it splits, out of the panel it drops anywhere
             v.carrySlot = (int)i;
             v.carried = true;
         }
         bool picked = v.picks[i];
-        if(live&&!v.carry){ui.Name(it.files[i].name,picked?L"Selected":L"Not selected");ui.Mark(Ui::Role::Toggle,picked);}
+        if(tileLive&&!v.carry){ui.Name(it.files[i].name,picked?L"Selected":L"Not selected");ui.Mark(Ui::Role::Toggle,picked);}
         float lit = ui.Smooth(id + 1, picked ? 1.0f : 0, 16), hover = ui.Smooth(id + 2, h.hover ? 1.0f : 0, 16);
         const Art* a = i < sys::Shelf::kThumbSlots ? Thumb(c, p.m, it.id, i, false) : nullptr; // a long stack: the first ones, the rest by icon and name
         if (grid) {
-            if (a) Cover(c, a->bmp.Get(), a->brush.Get(), r, 0, v.carrySlot == (int)i ? 0.4f : 1, true);
-            else c.Fill(r, 12, t.track);
+            c.Fill(r,10,t.card.Mix(t.cardHi,.22f));
+            if(a)Cover(c,a->bmp.Get(),a->brush.Get(),Inset(r,3,3),7,v.carrySlot==(int)i?.4f:1.f,true);
             if (i >= sys::Shelf::kThumbSlots) {
                 c.Icon(glyph::Image, {(r.left + r.right) / 2, (r.top + r.bottom) / 2 - 8}, 24, t.textDim);
                 c.Text(it.files[i].name, {r.left + 8, r.bottom - 26, r.right - 8, r.bottom - 8}, Weight::Regular, 10.5f, t.textDim, Align::Center);
             }
             if (hover > 0.01f) c.Fill(r, 12, Color{1, 1, 1, 0.08f * hover});
-            c.Stroke(Inset(r, 1, 1), 11, t.accent.Alpha(lit), 2.5f);
+            c.Stroke(Inset(r,1,1),9,picked?t.accentHi:t.hairTop,picked?2.f:1.f);
         } else {
-            c.Fill(r,12,t.cardHi.Mix(t.track,.45f*hover).Mix(t.accent.Alpha(.25f),.40f*lit));
-            c.Stroke(Inset(r,1,1),11,picked?t.accentHi:t.hairTop,1.f+lit);
+            c.Fill(r,10,t.card.Mix(t.cardHi,.22f+.30f*hover).Mix(t.accent.Alpha(.25f),.40f*lit));
+            c.Stroke(Inset(r,1,1),9,picked?t.accentHi:t.hairTop,1.f+lit);
             const float tile=(std::max)(1.f,(std::min)(54.f,Width(r)-26.f));
             const auto ic=Rect(r.left+(Width(r)-tile)*.5f,r.top+9,tile,tile);
             FilePreview(c,ic,8,a,it.files[i].dir?glyph::Folder:glyph::File,t);
@@ -355,16 +391,17 @@ void StackView(PageCtx& p, const D2D1_RECT_F& b, const sys::ShelfItem& it, bool 
             }
         }
         D2D1_POINT_2F dot={r.right-15,r.top+15};
-        if(picked||hover>.01f||ui.Focused()==id){ // a pick mark: filled when picked
+        if(v.stackSelectMode||picked||hover>.01f||ui.Focused()==id){ // a pick mark: filled when picked
             c.Dot(dot, 9, picked ? t.accent : grid ? Color{0, 0, 0, 0.4f} : t.track);
             c.Ring(dot, 9, picked ? t.accent : Color{1, 1, 1, grid ? 0.8f : 0.25f}, 1.5f);
             if (picked) c.Icon(glyph::Check, dot, 13, t.onAccent, true);
         }
         if (h.clicked && !v.carried) v.picks[i] = !v.picks[i];
     }
+    DrawMarquee(p,v.stackMarquee);
     c.PopClip();
     sheet::Fades(ui,t,"sh.pv.scroll",b,off,content);
-    if (v.carrySlot < 0 || v.carry != it.id) return;
+    if(marqueeOwn||v.carrySlot<0||v.carry!=it.id)return;
     std::vector<size_t> picks = v.picks[(size_t)v.carrySlot] ? Picked(v) : std::vector<size_t>{(size_t)v.carrySlot}; // the picked ones go together
     if (ui.In().released) {
         if (!Inside(b, ui.In().mouse) && Inside(p.area, ui.In().mouse)) Do(p, it.id, kSplitPicked, picks); // dropped beside the list: their own cards
@@ -422,10 +459,16 @@ void Do(PageCtx& p, uint64_t id, Action a, const std::vector<size_t>& picks, int
         v.libraryPanel=2;v.moveCard=id;v.libraryScroll=0;v.preview=0;v.moveError=false;v.confirmCollection=0;
         p.ui.Snap(Ui::Id("sh.lib.scroll"),0.f);p.ui.Unfocus();
         break;
-    case kPin:
-        Toast(v, now, it->pinned ? L"Unpinned" : L"Pinned to the top");
-        m.shelf.Pin(id, !it->pinned);
+    case kPin: {
+        const bool wasHistory=it->InHistory(), wasPinned=it->pinned;
+        m.shelf.Pin(id,!wasPinned);
+        const auto* card=m.shelf.Find(id);
+        if(card&&card->InHistory()!=wasHistory){
+            Toast(v,now,wasHistory?L"Saved and pinned":L"Returned to Clipboard");
+            if(v.preview==id){v.preview=0;v.picks.clear();}
+        }else Toast(v,now,wasPinned?L"Unpinned":L"Pinned to the top");
         break;
+    }
     case kPreview:
         v.preview = id;
         v.picks.assign(it->files.size(), false);
@@ -478,12 +521,12 @@ void Do(PageCtx& p, uint64_t id, Action a, const std::vector<size_t>& picks, int
     case kConvertMenu: // the same menu, now the formats
         v.menu = id;
         v.convMenu = true;
-        v.menuSince = now;
+        v.menuSince = now;v.menuScroll=0;p.ui.Snap(Ui::Id("sh.menu.scroll"),0.f);
         break;
     case kConvertTo: send(sys::FileJob::kConvert, arg % kSmaller, arg < kSmaller ? 0 : arg % kSmaller == sys::FileJob::kMp4 ? kSmallerVideo : kSmallerSide); break;
     case kClearHour:
     case kClearDay:
-    case kClearAll: { // the filter and search say what; saved cards always stay
+    case kClearAll: { // view, filter and search say what; pinned, noted and filed stay
         int64_t from = a == kClearAll ? INT64_MIN : UnixNow() - (a == kClearHour ? kHourSecs : kDaySecs);
         int filter = v.filter;
         std::wstring query = m.shelfQuery;
@@ -505,7 +548,7 @@ void Menu(PageCtx& p, const D2D1_RECT_F& area) {
     if (v.clearMenu) {
         static const wchar_t* const kNames[] = {L"everything", L"text", L"links", L"images", L"files", L"colours", L"code"};
         list = {{L"Last hour", kClearHour}, {L"Last 24 hours", kClearDay}, {L"Everything", kClearAll, true}};
-        cap = std::wstring(L"Clears ") + kNames[(std::clamp)(v.filter, 0, 6)] + (p.m.shelfQuery.empty() ? L"" : L" found");
+        cap = std::wstring(v.history?L"Clear clipboard: ":L"Clear saved: ") + kNames[(std::clamp)(v.filter, 0, 6)] + (p.m.shelfQuery.empty() ? L"" : L" found");
     } else if (it && v.convMenu) { // what fits this kind of file, and only what windows can write here
         using J = sys::FileJob;
         int media = MediaKind(*it);
@@ -547,27 +590,32 @@ void Menu(PageCtx& p, const D2D1_RECT_F& area) {
             if (list[i].gap && (std::max)(run(0, i, row), run(i, n, row)) + head < best) best = (std::max)(run(0, i, row), run(i, n, row)) + head, split = i;
         h = best;
     }
-    if (h > room) { // still too tall: the rows close up, never under kMenuRowMin
-        float rows = (float)(std::max)(split, n - split), seps = (std::max)(run(0, split, 0), split < n ? run(split, n, 0) : 0);
-        row = (std::max)(kMenuRowMin, (room - head - seps) / (std::max)(rows, 1.0f));
-        h = head + (std::max)(run(0, split, row), split < n ? run(split, n, row) : 0);
-    }
-    float bw = split < n ? 2 * kMenuW : kMenuW;
+    // Keep every action reachable, even in a short, narrow panel.
+    const bool scrolling=h>room;
+    if(scrolling){split=n;h=room;}
+    float bw=(std::min)(Width(area),split<n?2*kMenuW:kMenuW);
     float x = v.clearMenu ? v.menuAt.x - bw : v.menuAt.x, y = v.menuAt.y;
     x = (std::clamp)(x, area.left, (std::max)(area.left, area.right - bw));
     if (y + h > area.bottom) y = (std::max)(area.top, v.clearMenu || v.menuAt.y - h < area.top ? area.bottom - h : v.menuAt.y - h); // no room below: upward, or bottom aligned
     float k = ui.SmoothFrom(Ui::Id("sh.menu.in", (int)(v.menu ^ (v.clearMenu ? 0x5A5A : 0))), 1, 0, w::kPopFade);
-    D2D1_RECT_F box = Rect(x, y + (1 - k) * 6, bw, h);
+    D2D1_RECT_F box=Rect(x,(std::min)(area.bottom-h,y+(1-k)*6),bw,h);
     w::Pop(c, t, box, w::kPopRadius, k);
     float top = box.top + kMenuPad, ry = top;
     if (!cap.empty()) {
         c.Text(cap, Rect(box.left + 14, ry, kMenuW - 28, kMenuCap - 4), Weight::Light, 11, t.textDim);
-        if (v.clearMenu) c.Text(L"Saved cards stay", Rect(box.left + 14, ry + 13, kMenuW - 28, 12), Weight::Light, 9.5f, t.textLow);
+        if (v.clearMenu) c.Text(v.history?L"Saved items stay":L"Pinned, noted and filed stay", Rect(box.left + 14, ry + 13, kMenuW - 28, 12), Weight::Light, 9.5f, t.textLow);
         ry += kMenuCap + 6;
         top = ry;
     }
-    if (split < n) c.Line({box.left + kMenuW, box.top + 10}, {box.left + kMenuW, box.bottom - 10}, t.line, 1, false);
-    int i = 0;
+    if(split<n)c.Line({box.left+kMenuW,box.top+10},{box.left+kMenuW,box.bottom-10},t.line,1,false);
+    const auto scrollView=D2D1_RECT_F{box.left+3,top,box.right-3,box.bottom-kMenuPad};
+    const float content=run(0,n,row);
+    float off=0;
+    if(scrolling){
+        off=sheet::Scroll(ui,"sh.menu.scroll",v.menuScroll,scrollView,content,true,kMenuRow);
+        ry-=off;c.PushClip(scrollView);
+    }
+    int i=0;
     for (const Entry& e : list) {
         bool second = (size_t)i >= split;
         float left = box.left + (second ? kMenuW : 0);
@@ -576,9 +624,14 @@ void Menu(PageCtx& p, const D2D1_RECT_F& area) {
             c.Line({left + 12, ry + kMenuSep / 2}, {left + kMenuW - 12, ry + kMenuSep / 2}, t.line, 1, false);
             ry += kMenuSep;
         }
-        D2D1_RECT_F rowR = Rect(left + 5, ry, kMenuW - 10, row);
-        uint32_t id = Ui::Id("sh.menu.row", i++);
-        Ui::Hit hit = ui.Button(id, rowR);
+        const float colW=split<n?kMenuW:bw;
+        const auto rowR=Rect(left+5,ry,colW-10-(scrolling?10.f:0.f),row);
+        const uint32_t id=Ui::Id("sh.menu.row",i++);
+        const auto clipped=scrolling?D2D1_RECT_F{rowR.left,(std::max)(rowR.top,scrollView.top),rowR.right,(std::min)(rowR.bottom,scrollView.bottom)}:rowR;
+        const bool actionable=!scrolling||Height(clipped)>=18.f;
+        if(Height(clipped)<=0){ry+=row;continue;}
+        const auto hit=actionable?ui.Button(id,clipped):Ui::Hit{};
+        if(actionable)ui.Name(e.label);
         float hv = w::RowHover(ui, id, hit.hover);
         if (hv > 0.01f) c.Fill(rowR, w::kRowRadius, (e.danger ? sheet::kDanger.Alpha(0.22f) : t.track).Alpha(hv));
         c.Text(e.label, Inset(rowR, 10, 0), Weight::Regular, 12, e.danger ? sheet::kDanger : t.text);
@@ -586,11 +639,13 @@ void Menu(PageCtx& p, const D2D1_RECT_F& area) {
             uint64_t target = v.menu;
             v.menu = 0;
             v.clearMenu = v.convMenu = false;
+            if(scrolling)c.PopClip();
             Do(p, target, e.act, {}, e.arg);
             return;
         }
         ry += row;
     }
+    if(scrolling){c.PopClip();sheet::Fades(ui,t,"sh.menu.scroll",scrollView,off,content);}
     bool away = (ui.In().pressed || ui.RClick(area)) && !Inside(box, ui.In().mouse);
     if (away && ui.Now() != v.menuSince) { // a click anywhere else closes it
         v.menu = 0;
@@ -615,10 +670,9 @@ void NoteBar(PageCtx& p, const D2D1_RECT_F& area) {
     c.Icon(glyph::Edit, {bar.left + 22, (bar.top + bar.bottom) / 2}, 17, t.accentHi);
     constexpr float kSaveW = 64;
     D2D1_RECT_F text = {bar.left + 42, bar.top, bar.right - kSaveW - 70, bar.bottom};
-    float w = m.shelfEdit.empty() ? 0 : c.TextOnce(m.shelfEdit, text, Weight::Regular, 12.5f, t.text);
-    if (m.shelfEdit.empty()) c.Text(it ? L"A note for " + it->Name() : m.shelf.Keep() ? L"New note" : L"Note for this session", text, Weight::Regular, 12.5f, t.textDim);
-    if (std::fmod(ui.Now(), 1.0) < 0.55) c.Line({text.left + w + 1.5f, bar.top + 15}, {text.left + w + 1.5f, bar.bottom - 15}, t.text, 1.5f); // caret
-    ui.KeepAlive();
+    const auto id=Ui::Id("sh.note.text");ui.Button(id,text);ui.MarkText(id);ui.Name(L"Shelf note");
+    cove::text_entry::Draw(ui,t,id,text,m.shelfEdit,m.EditFor(Model::kTextShelfEdit),!m.textFocusSuspended,
+        it?L"A note for "+it->Name():m.shelf.Keep()?L"New note":L"Note for this session",Weight::Regular,12.5f);
     std::wstring left = std::to_wstring(sys::Shelf::kNoteMax - (std::min)(m.shelfEdit.size(), sys::Shelf::kNoteMax));
     c.Text(left, Rect(text.right + 4, bar.top, 43, kNoteBarH), Weight::Regular, 11, t.textDim, Align::Right);
     if (sheet::Act(ui, t, Ui::Id("sh.note.save"), Rect(bar.right - kSaveW - 10, bar.top + 10, kSaveW, kNoteBarH - 20), L"Save", true, false, true)) {
@@ -636,12 +690,16 @@ void Preview(PageCtx& p, const D2D1_RECT_F& area, bool live) {
     const sys::ShelfItem* it = p.m.shelf.Find(v.preview);
     if (!it) return;
     float k = ui.SmoothFrom(Ui::Id("sh.pv.in", (int)it->id), 1, 0, 18);
-    D2D1_RECT_F r = {area.left, area.top + (1 - k) * 14, area.right, area.bottom + (1 - k) * 14};
-    c.Fill(r, 20, Solid(t));
-    c.StrokeV(r, 20, t.hairTop, t.hairBot, 1);
-    Header(p, Rect(r.left, r.top, Width(r), kHeadH), *it, live);
+    // One contained surface; don't extend a second rectangle beyond the
+    // tray's bottom. The inset folder and footer carry their own hierarchy.
+    const D2D1_RECT_F r={area.left,area.top+(1-k)*10,area.right,area.bottom};
+    c.Fill(r,12,Solid(t));
+    if(theme::Contrast())c.Stroke(Inset(r,1,1),12,t.hairTop,1.f);
+    if(v.stackMarqueeOwner!=it->id){v.stackSelectMode=false;v.stackMarquee.End();}
+    Header(p,Rect(r.left,r.top,Width(r),kHeadH),*it,live);
     if (!v.preview) return; // closed by its own button
     D2D1_RECT_F body = {r.left + 16, r.top + kHeadH + 8, r.right - 16, r.bottom - kBarH - 24};
+    const bool wasMarquee=v.stackMarquee.active;
     if (it->Stack()) StackView(p, body, *it, live);
     else if (it->HasFiles()) Single(p, body, *it);
     else if (it->kind == K::Link) LinkView(p, body, *it);
@@ -649,9 +707,16 @@ void Preview(PageCtx& p, const D2D1_RECT_F& area, bool live) {
     else Scrolled(p, body, *it, live);
     it = p.m.shelf.Find(v.preview); // again: a split moves the cards in memory
     if (!it) return; // split or removed from inside
+    if(it->Stack()){
+        const auto footer=Rect(r.left+16,r.bottom-kBarH-14,Width(r)-32,kBarH+10);
+        c.Fill(footer,9,Solid(t).Mix(t.track,.16f));
+    }
     if (!it->note.empty()) c.Text(L"“" + it->note + L"”", Rect(r.left + 16, r.bottom - kBarH - 22, Width(r) - 32, 16), Weight::Light, 11, t.accentHi);
     Bar(p, Rect(r.left + 16, r.bottom - kBarH - 10, Width(r) - 32, kBarH), *it, live);
-    if (live && ui.RClick(r)) v.preview = 0; // right click closes, like the sheets
+    if(live&&ui.RClick(r)&&!wasMarquee){
+        if(v.stackSelectMode){v.stackSelectMode=false;std::fill(v.picks.begin(),v.picks.end(),false);ui.Wake();}
+        else{v.stackMarquee.End();v.preview=0;}
+    }
 }
 
 }

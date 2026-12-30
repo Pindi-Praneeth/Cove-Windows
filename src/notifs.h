@@ -17,6 +17,8 @@ struct Notif {
 };
 
 std::vector<Notif> ReadNotifs(size_t max = 50, bool* ok = nullptr) noexcept;  // newest first, toasts only, not expired; empty on any failure, ok tells it apart from none
+int64_t NotificationHighWater() noexcept; // startup: only the current max toast ID, -1 on read failure
+std::vector<Notif> ReadNewPillNotifs(int64_t after,size_t max,int64_t& high,bool* ok) noexcept; // newer active text toasts only; no launch args or image paths
 int64_t NotifStamp() noexcept;  // changes when the db or its wal is written; cheap, poll only while the panel is open
 bool OpenNotifApp(const Notif& n) noexcept;  // protocol launch uri if it looks like one, else shell:AppsFolder\<aumid>
 std::wstring AppNameOf(const std::wstring& aumid) noexcept;  // shell display name, cached; falls back to the aumid's last segment

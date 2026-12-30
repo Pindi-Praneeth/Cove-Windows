@@ -23,6 +23,7 @@ struct Track {
     int repeat = 0; // 0 off, 1 track, 2 list
     int64_t position = 0; // 100ns ticks
     int64_t duration = 0; // 100ns ticks, 0 = unknown
+    int64_t timelineStart = 0; // absolute provider offset of the last verified timeline
     uint64_t stamp = 0; // GetTickCount64 ms when position was valid
     double rate = 1.0;
     std::shared_ptr<const std::vector<uint8_t>> cover; // raw encoded image bytes, shared to avoid copies

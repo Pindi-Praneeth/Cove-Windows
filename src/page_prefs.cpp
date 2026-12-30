@@ -1,3 +1,4 @@
+#include "text_entry.h"
 // The settings that came after the first instruments: smaller cards of switches, chips and sliders, two across, under the others.
 #include <algorithm>
 #include <cmath>
@@ -425,16 +426,13 @@ void Weather(PageCtx& p, const D2D1_RECT_F& r, bool live) { // a city typed in, 
     std::wstring city = m.weather.City();
     D2D1_RECT_F field = Rect(in.left, in.top + 2, Width(in) - (city.empty() || m.cityFocus ? 0 : 36), 30);
     uint32_t id = Ui::Id("set.city");
-    Ui::Hit h = live ? ui.Button(id, field) : Ui::Hit{};
+    Ui::Hit h = live ? ui.Button(id, field) : Ui::Hit{};if(live)ui.MarkText(id);
     c.Fill(field, 15, t.track.Alpha(0.7f));
     c.Stroke(field, 15, m.cityFocus ? t.accent : h.hover ? t.text.Alpha(0.4f) : t.hairTop, m.cityFocus ? 1.5f : 1);
     c.Icon(glyph::Place, {field.left + 16, (field.top + field.bottom) / 2}, 16, m.cityFocus ? t.accentHi : t.textDim);
     D2D1_RECT_F text = {field.left + 30, field.top, field.right - 10, field.bottom};
     if (m.cityFocus) {
-        float wdt = c.TextOnce(m.cityEdit, text, Weight::Regular, 12, t.text);
-        if (std::fmod(ui.Now(), 1.0) < 0.55) c.Line({text.left + wdt + 1.5f, field.top + 8}, {text.left + wdt + 1.5f, field.bottom - 8}, t.text, 1.5f); // caret
-        if (m.cityEdit.empty()) c.Text(L"Type a city, enter to search", {text.left + 6, text.top, text.right, text.bottom}, Weight::Light, 12, t.textDim);
-        ui.KeepAlive();
+        cove::text_entry::Draw(ui,t,id,text,m.cityEdit,m.EditFor(Model::kTextCity),!m.textFocusSuspended,L"Type a city, enter to search",Weight::Regular,12);
         if (ui.In().pressed && !Inside(field, ui.In().mouse)) m.CommitCity(); // clicked away: search what's there
     } else {
         c.Text(city.empty() ? (m.cfg.weather?L"Automatic, from your connection":L"Type a city to enable") : city, text, Weight::Regular, 12, city.empty() ? t.textDim : t.text);
@@ -454,7 +452,7 @@ void Weather(PageCtx& p, const D2D1_RECT_F& r, bool live) { // a city typed in, 
                         : city.empty() ? (m.cfg.weather?L"IP-API location lookup uses unencrypted HTTP":L"Weather is off until you enter a city")
                                        : L"City and forecast requested via HTTPS";
     Note(c, t, whole, in.top + 40, note);
-    weather_credit::Link(ui, Ui::Id("set.weather.credit"), Rect(whole.left, in.top+58, Width(whole), 16), t.accentHi, live, 10.f, Align::Left, L"Forecasts and city search by Open-Meteo");
+    weather_credit::Link(ui, Ui::Id("set.weather.credit"), Rect(whole.left, in.top+58, Width(whole), 16), t.textDim, live, 10.f, Align::Left, L"Forecasts and city search by Open-Meteo");
 }
 
 void ShelfIntake(PageCtx& p, const D2D1_RECT_F& r, bool live) { // what the shelf takes in, and whether it outlasts a restart
@@ -581,7 +579,8 @@ void Code(PageCtx& p, const D2D1_RECT_F& r, bool live) { // a plain field: enter
         ui.Wake();
     }
     D2D1_RECT_F home = Rect(in.left, in.top + 2, Width(in), kFieldH), field = Rect(in.left + shake, in.top + 2, Width(in), kFieldH);
-    Ui::Hit h = live ? ui.Button(Ui::Id("set.code"), home) : Ui::Hit{};
+    const auto id=Ui::Id("set.code");
+    Ui::Hit h=live?ui.Button(id,home):Ui::Hit{};if(live)ui.MarkText(id);
     bool right = e.rightAt > e.wrongAt; // the last answer
     float after = (float)(ui.Now() - (right ? e.rightAt : e.wrongAt)), flash = after < kFlashSec ? 1 - after / (float)kFlashSec : 0;
     flash *= flash; // quick to show, slow to let go
@@ -597,9 +596,7 @@ void Code(PageCtx& p, const D2D1_RECT_F& r, bool live) { // a plain field: enter
     c.Stroke(field, kFieldH / 2, edge.Mix(said, flash), (e.focus ? 1.5f : 1) + (kFlashW - 1) * flash);
     D2D1_RECT_F text = {field.left + 14, field.top, field.right - 30, field.bottom};
     if (e.focus) {
-        float wdt = e.text.empty() ? 0 : c.TextOnce(e.text, text, Weight::Regular, 12, t.text); // shown as typed, never cached
-        if (std::fmod(ui.Now(), 1.0) < 0.55) c.Line({text.left + wdt + 1.5f, field.top + 8}, {text.left + wdt + 1.5f, field.bottom - 8}, t.text, 1.5f); // caret
-        ui.KeepAlive();
+        cove::text_entry::Draw(ui,t,id,text,e.text,p.m.EditFor(Model::kTextCode),!p.m.textFocusSuspended,L"",Weight::Regular,12);
         if (ui.In().pressed && !Inside(home, ui.In().mouse)) e.Drop(); // clicked away: nothing kept
     }
     if (e.Working()) Spinner(c, {field.right - 16, (field.top + field.bottom) / 2}, 6, t.textDim, ui.Now());

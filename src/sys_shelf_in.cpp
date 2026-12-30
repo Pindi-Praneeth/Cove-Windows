@@ -104,7 +104,7 @@ bool Private(IDataObject* d) { // the copying app asked for it not to be kept: p
     return Has(d, f.exclude) || Has(d, f.ignore) || (Flag(d, f.history, v) && v == 0) || (Flag(d, f.cloud, v) && v == 0);
 }
 
-std::wstring ClipboardSource(std::wstring* imagePath=nullptr) {
+std::wstring ClipboardSource(std::wstring* imagePath=nullptr,std::wstring* packageId=nullptr) {
     // The owner HWND/PID is the sole source evidence. Never infer from the
     // foreground app, window title or file/image/link content.
     const HWND owner=GetClipboardOwner();
@@ -122,15 +122,23 @@ std::wstring ClipboardSource(std::wstring* imagePath=nullptr) {
     }
     // Package metadata only supplies a small exact known-app fallback when
     // the process basename is missing; never store the raw package/path.
-    if(source.empty()){
+    if(source.empty()||packageId){
         wchar_t family[256]{};UINT32 length=256;
-        if(GetPackageFamilyName(process,&length,family)==ERROR_SUCCESS&&length>0&&length<=256)
-            source=shelfmeta::PackageSource(std::wstring(family,length-1));
+        if(GetPackageFamilyName(process,&length,family)==ERROR_SUCCESS&&length>0&&length<=256){
+            const std::wstring verifiedFamily(family,length-1);
+            if(source.empty())source=shelfmeta::PackageSource(verifiedFamily);
+            if(packageId){
+                wchar_t id[513]{};UINT32 idLength=513;
+                if(GetApplicationUserModelId(process,&idLength,id)==ERROR_SUCCESS&&idLength>0&&idLength<=513&&
+                   shelfmeta::PackageOwnerId(verifiedFamily,std::wstring_view(id,idLength-1)))
+                    *packageId=std::wstring(id,idLength-1);
+            }
+        }
     }
     DWORD afterPid=0;
     const HWND after=GetClipboardOwner();
     if(after==owner)GetWindowThreadProcessId(after,&afterPid);
-    if(after!=owner||afterPid!=pid||GetProcessId(process)!=pid){source.clear();if(imagePath)imagePath->clear();}
+    if(after!=owner||afterPid!=pid||GetProcessId(process)!=pid){source.clear();if(imagePath)imagePath->clear();if(packageId)packageId->clear();}
     CloseHandle(process);
     return source;
 }
@@ -507,6 +515,7 @@ void Shelf::OnClip() {
     // Observe metadata before debounce/OLE delayed rendering can destroy a
     // short-lived owner. Keep one bounded basename, only while opted in.
     const DWORD sequence=listening?GetClipboardSequenceNumber():0;
+    if(!shelfcue::NewSequence(sequence,resumeSequence))return;
     if(sequence!=clipSourceSeq){
         clipSourceSeq=sequence;clipSourceApp.clear();
         if(sequence&&sequence!=ownSeq)clipSourceApp=ClipboardSource();
@@ -526,7 +535,7 @@ void Shelf::ReadClip() {
     // its identity with the previous payload.
     const uint64_t epoch=captureEpoch;
     const DWORD sequence=GetClipboardSequenceNumber();
-    if(!sequence)return;
+    if(!shelfcue::NewSequence(sequence,resumeSequence))return;
     // Take source before touching OLE; notification evidence is bound to this
     // same sequence, and a mismatched/new event cannot reuse it.
     auto source=shelfmeta::SequenceOwner(sequence,clipSourceSeq,clipSourceApp,[](){return ClipboardSource();});
@@ -572,11 +581,12 @@ void Shelf::ReadClip() {
 void Shelf::QueueSourceIcon(DWORD sequence,const std::wstring& source) {
     if(!listening||!sequence||GetClipboardSequenceNumber()!=sequence||source.empty()||shelfmeta::PrivateApp(source))return;
     std::wstring path;
-    const auto observed=ClipboardSource(&path);
+    std::wstring package;
+    const auto observed=ClipboardSource(&path,&package);
     const auto key=shelfmeta::Lower(shelfmeta::Source(source));
     if(key!=shelfmeta::Lower(shelfmeta::Source(observed))||GetClipboardSequenceNumber()!=sequence)return;
-    const auto signature=shelfmeta::OwnerIconSignature(key,path);
-    if(!signature||shelfio::Remote(path))return;
+    const auto signature=package.empty()?shelfmeta::OwnerIconSignature(key,path):shelfmeta::PackageOwnerIconSignature(key,package);
+    if(!signature||(package.empty()&&shelfio::Remote(path)))return;
     auto& cache=work->sourceIcons;
     auto found=cache.find(key);
     if(found!=cache.end()&&found->second.signature){
@@ -589,7 +599,7 @@ void Shelf::QueueSourceIcon(DWORD sequence,const std::wstring& source) {
     {
         std::lock_guard<std::mutex> g(work->lock);
         if(work->iconJobs.size()>=16)return;
-        work->iconJobs.push_back({key,std::move(path),signature,captureEpoch});
+        work->iconJobs.push_back({key,std::move(path),signature,captureEpoch,std::move(package)});
     }
     if(found!=cache.end())found->second=Work::OwnerIcon{signature,false,{}};
     else cache.emplace(key,Work::OwnerIcon{signature,false,{}});

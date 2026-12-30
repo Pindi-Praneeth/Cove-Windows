@@ -1,3 +1,5 @@
+#include "report.h"
+#include "text_entry_keys.h"
 // The desktop pill at rest: its window, its device, its body and what it shows.
 #include "deskpill.h"
 #include "interaction_motion.h"
@@ -279,6 +281,7 @@ LRESULT DeskPill::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         if(entryPending||studioOpening||(model.contextualIsland&&(leaving||doneAfterPresent)))return HTTRANSPARENT;
         break;
     case WM_MOUSEACTIVATE:
+        if(studio&&HIWORD(lp)==WM_LBUTTONDOWN)model.textFocusSuspended=false;
         return studio ? MA_ACTIVATE : MA_NOACTIVATE; // never the keyboard's while it's the pill: esc comes by hotkey. the widgets editor has a search to type in
     case WM_MOUSEWHEEL:
         if (peek.target > 0 && !Editing()) {
@@ -309,20 +312,30 @@ LRESULT DeskPill::Handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SYSKEYDOWN:
         if(editing&&!studio&&wp>=VK_LEFT&&wp<=VK_DOWN){EditKey(wp);return 0;}
         break;
+    case WM_ACTIVATE:
+        if(studio&&model.faceSearch&&LOWORD(wp)==WA_INACTIVE){model.textFocusSuspended=true;model.textEdit.pending=0;Poke();}
+        break;
     case WM_KEYDOWN:
+        if(studio&&model.faceSearch&&!model.textFocusSuspended){
+            auto& e=model.EditFor(Model::kTextWidgets);
+            const bool shift=GetKeyState(VK_SHIFT)<0,ctrl=GetKeyState(VK_CONTROL)<0;
+            bool handled=true;
+            if(wp==VK_LEFT||wp==VK_RIGHT)e.Move(model.faceQuery,wp==VK_RIGHT,shift,ctrl);
+            else if(wp==VK_HOME||wp==VK_END)e.Set(model.faceQuery,wp==VK_HOME?0:model.faceQuery.size(),shift);
+            else if(wp==VK_DELETE)e.Erase(model.faceQuery,true,ctrl);
+            else handled=false;
+            if(handled){Poke();return 0;}
+        }
         // The studio can take keyboard focus. Handle Escape there too if a
         // global hotkey was unavailable, using the same search/back/finish path.
         if (editing && studio && wp == VK_ESCAPE) return Handle(WM_HOTKEY, kEscKey, 0);
         if (editing && !studio) { EditKey(wp); return 0; }
         break;
     case WM_CHAR:
-        if (studio && model.faceSearch) {
-            wchar_t ch = (wchar_t)wp;
-            if (ch == VK_BACK) {
-                if (!model.faceQuery.empty()) model.faceQuery.pop_back();
-            } else if (ch >= 32 && model.faceQuery.size() < Model::kFaceQueryMax) {
-                model.faceQuery += ch;
-            }
+        if(studio&&model.faceSearch&&!model.textFocusSuspended){
+            cove::text_entry::Character(model.EditFor(Model::kTextWidgets),model.faceQuery,
+                static_cast<wchar_t>(wp),Model::kFaceQueryMax,cove::text_entry::InputKind::Text,
+                []{return sys::ClipText();},[](const auto& selected){return sys::CopyText(selected);});
             Poke();
         }
         return 0;
@@ -1569,9 +1582,8 @@ void DeskPill::DrawPill(const Theme& t, const Pose& p, float alpha, float dt) {
             const float room=(std::max)(0.f,x+it.w-tx);
             c.Text(it.text,Rect(tx,y-12*k,room,13*k),Weight::Medium,10.5f*k,ink.Alpha(a));
             const auto source=Rect(tx,y+1*k,room,12*k);
-            c.Text(weather_credit::kLabel,source,Weight::Medium,9.5f*k,lit.Alpha(a));
-            const float line=(std::min)(room,c.Measure(weather_credit::kLabel,Weight::Medium,9.5f*k));
-            c.Line({tx,source.bottom-1},{tx+line,source.bottom-1},lit.Alpha(a*.7f),.8f,false);
+            c.Text(weather_credit::kLabel,source,Weight::Medium,9.5f*k,ink.Alpha(a*.84f));
+            // Keep attribution neutral in the compact layout.
             return;
         }
         float textSize=it.kind==Model::kDLyrics?size*model.islandLyricScale/100.f:size;
@@ -2027,6 +2039,12 @@ void DeskPill::Frame(const Theme& shell) {
     if(verification::perf&&SUCCEEDED(hr)){
         verification::pillSubmitMs=(Seconds()-submitStart)*1000;
         ++verification::pillFrames;
+        if(verification::WarmMeasured()){
+            ++verification::warmPillFrames;
+            if(moving||busy||midFading||drag!=Drag::None)++verification::warmPillMoving;
+            else if(barsMoving)++verification::warmPillBars;
+            else ++verification::warmPillStill;
+        }
     }
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         if (dev && devGen == dev->gen) {

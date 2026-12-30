@@ -333,11 +333,11 @@ std::string_view Payload(const void* data, int bytes, std::string& scratch) {  /
     return std::string_view(reinterpret_cast<const char*>(p), n);
 }
 
-bool Parse(std::string_view xml, const std::wstring& aumid, Notif& n) {  // false = nothing worth showing
+bool Parse(std::string_view xml, const std::wstring& aumid, Notif& n, bool full) {  // false = nothing worth showing
     size_t t = xml.find("<toast");
     while (t != std::string_view::npos && !IsTag(xml, t, "<toast")) t = xml.find("<toast", t + 6);
     if (t == std::string_view::npos) return false;  // not a toast payload
-    n.launch = Wide(Decode(Attr(StartTag(xml, t), "launch")));  // what the app wants back when its toast is clicked
+    if (full) n.launch = Wide(Decode(Attr(StartTag(xml, t), "launch")));  // what the app wants back when its toast is clicked
     std::string_view b = Binding(xml.substr(t));
     std::vector<std::string> texts = Texts(b);
     if (texts.empty()) return false;  // image-only or progress shells; nothing to read
@@ -348,7 +348,7 @@ bool Parse(std::string_view xml, const std::wstring& aumid, Notif& n) {  // fals
         body += texts[i];
     }
     n.body = Cap(Wide(body), kBodyCap);
-    n.image = ResolveImage(Decode(LogoSrc(b)), aumid);
+    if (full) n.image = ResolveImage(Decode(LogoSrc(b)), aumid);
     return true;
 }
 
@@ -398,6 +398,20 @@ constexpr char kQuery[] =
     "FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId "
     "WHERE n.Type = 'toast' AND (n.ExpiryTime IS NULL OR n.ExpiryTime = 0 OR n.ExpiryTime > ?1) "
     "ORDER BY n.ArrivalTime DESC, n.[Order] DESC LIMIT ?2";
+// For the live mirror, never fetch payloads already seen. A descending
+// stable ID order means a bounded burst always contains the newest IDs.
+constexpr char kPillQuery[] =
+    "SELECT n.Id, h.PrimaryId, n.ArrivalTime, n.Payload "
+    "FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId "
+    "WHERE n.Type = 'toast' AND (n.ExpiryTime IS NULL OR n.ExpiryTime = 0 OR n.ExpiryTime > ?1) "
+    "AND n.Id > ?3 ORDER BY n.Id DESC LIMIT ?2";
+constexpr char kHighWaterQuery[] =
+    "SELECT COALESCE(MAX(Id),0) FROM Notification WHERE Type = 'toast'";
+
+int64_t HighWater(sqlite3* db) {
+    Stmt st(db,kHighWaterQuery);
+    return st.get()&&sqlite3_step(st.get())==SQLITE_ROW?sqlite3_column_int64(st.get(),0):-1;
+}
 
 std::wstring ColText(sqlite3_stmt* st, int col) {
     const auto* p = reinterpret_cast<const char*>(sqlite3_column_text(st, col));
@@ -405,28 +419,31 @@ std::wstring ColText(sqlite3_stmt* st, int col) {
     return p && n > 0 ? Wide(std::string_view(p, static_cast<size_t>(n))) : std::wstring();
 }
 
-std::vector<Notif> Query(size_t max, bool& ok) {
+std::vector<Notif> Query(sqlite3* db,size_t max,bool& ok,int64_t after=0,int64_t* high=nullptr) {
     std::vector<Notif> out;
     ok = false;
-    Db db;
-    Stmt st(db.get(), kQuery);
+    Stmt st(db,high?kPillQuery:kQuery);
     if (!st.get()) return out;  // no db, locked past the timeout, or a schema we don't know
     // rows past `max` may parse to nothing, so fetch a little extra and stop once full
     sqlite3_bind_int64(st.get(), 1, NowFiletime());
     sqlite3_bind_int64(st.get(), 2, static_cast<sqlite3_int64>((std::min)(max * 2, kMaxRows)));
+    if(high)sqlite3_bind_int64(st.get(),3,after);
+    int64_t newest=after;
     int rc = SQLITE_DONE;
     while (out.size() < max && (rc = sqlite3_step(st.get())) == SQLITE_ROW) {
         Notif n;
         n.id = sqlite3_column_int64(st.get(), 0);
+        newest=(std::max)(newest,n.id); // even a silent/unparseable new row is not repeatedly inspected
         n.aumid = ColText(st.get(), 1);
         n.arrived = sqlite3_column_int64(st.get(), 2);
         std::string scratch;
         const void* blob = sqlite3_column_blob(st.get(), 3);  // works for TEXT and BLOB columns alike
         std::string_view xml = Payload(blob, sqlite3_column_bytes(st.get(), 3), scratch);
-        if (xml.empty() || !Parse(xml, n.aumid, n)) continue;  // silent toasts and progress shells are skipped
+        if (xml.empty() || !Parse(xml, n.aumid, n, !high)) continue;  // silent toasts and progress shells are skipped
         out.push_back(std::move(n));
     }
     ok = rc == SQLITE_DONE || rc == SQLITE_ROW; // read to the end or filled up; busy or broken is no answer, not "nothing new"
+    if(ok&&high)*high=newest;
     return out;
 }
 
@@ -499,7 +516,11 @@ std::vector<Notif> ReadNotifs(size_t max, bool* ok) noexcept {
     if (ok) *ok = false;
     try {
         if (max == 0) return {};
-        std::vector<Notif> out = Query((std::min)(max, kMaxRows), read);
+        std::vector<Notif> out;
+        {
+            Db db;
+            out = Query(db.get(),(std::min)(max,kMaxRows),read);
+        }
         if (ok) *ok = read;
         for (Notif& n : out) n.app = AppNameOf(n.aumid);  // after the db is closed, shell lookups can be slow
         return out;
@@ -507,6 +528,30 @@ std::vector<Notif> ReadNotifs(size_t max, bool* ok) noexcept {
         OutputDebugStringW(L"[notifs] read failed\n");  // oom or similar; an empty list is a fine answer
         return {};
     }
+}
+
+int64_t NotificationHighWater() noexcept {
+    try { Db db; return HighWater(db.get()); }
+    catch (...) { return -1; }
+}
+
+std::vector<Notif> ReadNewPillNotifs(int64_t after,size_t max,int64_t& high,bool* ok) noexcept {
+    if(ok)*ok=false;
+    try {
+        if(!max)return {};
+        bool read=false;
+        int64_t candidate=after;
+        std::vector<Notif> out;
+        {
+            Db db;
+            out=Query(db.get(),(std::min)(max,kMaxRows),read,after,&candidate);
+        }
+        if(!read)return {};
+        for(auto& n:out)n.app=AppNameOf(n.aumid); // only new displayable rows, outside the DB connection
+        high=candidate;
+        if(ok)*ok=true;
+        return out;
+    } catch (...) { return {}; }
 }
 
 int64_t NotifStamp() noexcept {

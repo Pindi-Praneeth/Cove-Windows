@@ -14,6 +14,11 @@ int main(){
  assert(SourceLabel(L"CHROME.EXE")==L"Google Chrome");
  assert(SourceLabel(L"C:\\Apps\\Firefox.EXE")==L"Firefox");
  assert(SourceLabel(L"chrome-beta")==L"chrome-beta");
+ assert(SourceCardLabel(L"WINWORD.EXE")==L"Word"&&SourceCardLabel(L"code")==L"VS Code");
+ assert(SourceCardLabel(L"firefox")==L"Firefox"&&SourceCardLabel(L"UnusualOwner.exe")==L"UnusualOwner");
+ for(const auto* unknown:{L"",L"rdpclip",L"msedgewebview2",L"chrome-unverified",L"drop:unknown",L"drop:active:firefox"})
+     assert(SourceCardLabel(unknown).empty());
+ assert(SourceDetail(L"drop:active:firefox").find(L"not verified origin")!=std::wstring::npos);
  assert(OwnerSourceFromPath(L"C:\\Users\\Test\\AppData\\Local\\imput\\Helium\\Application\\chrome.exe")==L"helium");
  assert(OwnerSourceFromPath(L"D:\\Apps\\helium_0.16.6.1_x64-windows\\chrome.exe")==L"helium");
  assert(OwnerSourceFromPath(L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe")==L"chrome");
@@ -42,6 +47,16 @@ int main(){
  assert(PackageSource(L"Microsoft.WindowsTerminal_8wekyb3d8bbwe")==L"windowsterminal");
  assert(PackageSource(L"Microsoft.Windows.Photos_8wekyb3d8bbwe")==L"microsoft.photos");
  assert(PackageSource(L"Microsoft.WindowsTerminal_fake").empty()&&PackageSource(L"OtherApp").empty());
+assert(PackageSource(L"Microsoft.ScreenSketch_8wekyb3d8bbwe")==L"snippingtool");
+assert(SourceCardLabel(L"SnippingTool")==L"Snipping Tool");
+assert(PackageOwnerId(L"Microsoft.ScreenSketch_8wekyb3d8bbwe",L"Microsoft.ScreenSketch_8wekyb3d8bbwe!App"));
+assert(!PackageOwnerId(L"Microsoft.ScreenSketch_8wekyb3d8bbwe",L"Microsoft.Windows.Photos_8wekyb3d8bbwe!App"));
+assert(!PackageOwnerId(L"Microsoft.ScreenSketch_8wekyb3d8bbwe",L"Microsoft.ScreenSketch_8wekyb3d8bbwe!App!Other"));
+assert(!PackageOwnerId(L"fake",L"fake!App"));
+assert(PackageOwnerIconSignature(L"snippingtool",L"Microsoft.ScreenSketch_8wekyb3d8bbwe!App"));
+assert(!PackageOwnerIconSignature(L"rdpclip",L"Microsoft.ScreenSketch_8wekyb3d8bbwe!App"));
+assert(!PackageOwnerIconSignature(L"1password",L"Microsoft.ScreenSketch_8wekyb3d8bbwe!App"));
+assert(InstalledOwnerPackageId(L"snippingtool")&&!InstalledOwnerPackageId(L"drop:active:snippingtool"));
  int calls=0;auto reader=[&](){++calls;return std::wstring(L"explorer");};
  assert(SequenceOwner(19,19,L"rustyfiles",reader)==L"rustyfiles"&&calls==0);
  assert(SequenceOwner(19,18,L"chrome",reader)==L"explorer"&&calls==1);
@@ -65,6 +80,13 @@ int main(){
  assert(!InstalledOwnerIconPath(L"chrome",L"C:\\imput\\Helium\\Application\\chrome.exe"));
  assert(!InstalledOwnerIconExe(L"chrome-unverified")&&!InstalledOwnerIconExe(L"drop:active:firefox")&&!InstalledOwnerIconExe(L""));
  assert(!InstalledOwnerIconPath(L"firefox",L"\\\\host\\share\\Mozilla Firefox\\firefox.exe"));
+ assert(InstalledOwnerIconPath(L"winword",L"C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE"));
+ assert(InstalledOwnerIconPath(L"excel",L"C:\\Program Files\\Microsoft Office\\root\\Office16\\EXCEL.EXE"));
+ assert(InstalledOwnerIconPath(L"code",L"C:\\Program Files\\Microsoft VS Code\\Code.exe"));
+ assert(InstalledOwnerIconPath(L"rustyfiles",L"C:\\Program Files\\RustyFiles\\rustyfiles.exe"));
+ assert(!InstalledOwnerIconPath(L"winword",L"C:\\Unknown\\WINWORD.EXE"));
+ assert(!InstalledOwnerIconPath(L"excel",L"C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE"));
+ assert(!InstalledOwnerIconExe(L"msedgewebview2")&&!InstalledOwnerIconExe(L"drop:active:code"));
  // Content-origin is derived from a strict address, independent of the clipboard owner.
  auto xOrigin=ReadAddressOrigin(L"https://x.com/Example_User/status/123456?s=20&t=private");
  assert(xOrigin.site==ContentSite::X&&xOrigin.title==L"@Example_User"&&xOrigin.type==L"Post link");

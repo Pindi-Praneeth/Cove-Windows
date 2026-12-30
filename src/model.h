@@ -1,3 +1,4 @@
+#include "find_history.h"
 #pragma once
 #include <windows.h>
 #include <algorithm>
@@ -5,11 +6,16 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "config.h"
+#include "launch_links.h"
+#include "launch_drag_policy.h"
+#include "indexed_find.h"
+#include "find_edit.h"
 #include "monitor_placement.h"
 #include "lyrics.h"
 #include "lyric_preload.h"
@@ -29,6 +35,7 @@
 #include "shelf.h"
 #include "battery.h"
 #include "dashboard_attention_policy.h"
+#include "system_trends_policy.h"
 #include "accent.h"
 #include "alarms.h"
 #include "gamelog.h"
@@ -79,13 +86,15 @@ enum : UINT { // posted to ui thread by services/worker
     WM_APP_SCROLLSHOT, // a scrolling capture finished: wparam 1 the screen could be read
     WM_APP_LYRICS, // a timed lyric document entered the process cache
     WM_APP_APPICON, // refresh Cove-owned Start menu shortcut after selecting its icon
+    WM_APP_INDEXEDFIND, // current on-demand Windows index query finished
 };
 
 class Hist { // fixed-size rolling graph history
 public:
-    explicit Hist(size_t capacity) : values(capacity, 0.0f) {} // prefilled zeros, graph starts flat
+    explicit Hist(size_t capacity, bool prefill = true) : values(prefill ? capacity : 0, 0.0f), limit(capacity) {values.reserve(capacity);}
     void Push(float v) {
-        values.erase(values.begin()); // drop oldest, size stays fixed
+        if(!limit)return;
+        if(values.size()==limit)values.erase(values.begin()); // drop oldest when full
         values.push_back(v);
         ++version; // lets graphs skip redraw if unchanged
     }
@@ -96,10 +105,11 @@ public:
         for (float v : values) m = v > m ? v : m;
         return m;
     }
-    float Last() const { return values.back(); } // newest sample
+    float Last() const { return values.empty()?0.f:values.back(); } // newest sample
 
 private:
     std::vector<float> values;
+    size_t limit;
     uint64_t version = 0;
 };
 
@@ -119,7 +129,7 @@ public:
 
     void OnStats(); // pull worker results under lock
     void OnMedia();
-    void OnBright(WPARAM value); // -1 = no controllable display
+    bool OnBright(WPARAM value,LPARAM ticket); // reject old brightness readbacks; true only if displayed state changed
     void OnWx();
     void OpenBt(); // starts bt watcher, only while menu shown
     void CloseBt(); // stops it and frees the list
@@ -195,19 +205,51 @@ public:
     bool TodoDueOn(int y, int mo, int d) const; // anything not done due that day: the calendar marks it
     std::vector<Todo> todos; // the tools page's to-do list, kept in the registry
     std::vector<std::wstring> hosts; // the servers it watches
-    enum Field { kFieldNone, kFieldTodo, kFieldHost, kFieldTimer, kFieldAlarmLabel, kFieldGameName, kFieldClipName, kFieldClipPhrase, kFieldCommand, kFieldRenameTodo, kFieldQuickTimer, kFieldQuickFocus, kFieldFocusBreak };
+    enum Field { kFieldNone, kFieldTodo, kFieldHost, kFieldTimer, kFieldAlarmLabel, kFieldGameName, kFieldClipName, kFieldClipPhrase, kFieldCommand, kFieldRenameTodo, kFieldQuickTimer, kFieldQuickFocus, kFieldFocusBreak, kFieldLinkName, kFieldLinkUrl };
+    std::vector<cove::launch::Link> launchLinks;
+    bool launchEditing=false, launchManaging=false;
+    int launchTab=1;
+    int launchEditIndex=-1,launchSelected=0;
+    bool launchSaveFailed=false,launchReveal=false;
+    float launchScroll=0;
+    cove::launch::Link launchDraft;
+    bool launchIconPickRequested=false,launchIconError=false;
+    uint64_t launchEditSession=0; // reject a modal result belonging to an older draft
+    cove::launch::ReorderDrag launchDrag;
+    bool SaveLaunchLinks(std::vector<cove::launch::Link> links,int select);
+    bool MoveLaunchSelection(int delta); // explicitly requested adjacent move in manage mode
+    void CancelLaunchEdit();
+    bool CommitLaunchEdit();
     int renameTodo = -1;
     std::wstring gameNaming; // the game whose name is being typed
     int field = kFieldNone; // the list field taking keystrokes
     std::wstring fieldEdit;
     int coveResultCols = 1, coveResult = 0, covePage = -1, coveMotion = 0;
     std::wstring coveMessage;
+    cove::FindEdit findEdit;
     float coveFindScroll=0;
     int coveFindSelection=-1;
-    std::vector<int> coveFindIds; // command IDs in the last rendered result order
+    cove::indexed::Find indexedFind;
+    // One active non-Find edit session; stores selection/scroll only, never text.
+    enum TextSlot {kTextShelfSearch=1000,kTextShelfEdit,kTextSettings,kTextWidgets,kTextCity,kTextMixer,kTextHex,kTextPass,kTextCode};
+    cove::FindEdit textEdit;
+    int textEditSlot=0;
+    bool textFocusSuspended=false;
+    cove::FindEdit& EditFor(int slot) {
+        if(textEditSlot!=slot){textEdit={};textEditSlot=slot;}
+        return textEdit;
+    }
+    void ResetTextEdit(){textEdit={};textEditSlot=0;}
+    cove::find_history::History coveFindHistory;
+    bool coveFindReplayPending=false;
+    std::vector<int> coveFindIds; // stable command/file/website IDs in the last rendered result order
+    std::vector<cove::launch::Link> coveFindWebIdentities;
+    bool coveFindNavigated=false;
     bool coveFindUnavailable=false; // never execute a replacement after a selected action disappears
     std::wstring coveFindQuery;
     int coveFindVisit=0;
+    std::optional<cove::indexed::LaunchRequest> coveFindLaunch;
+    bool coveFindLaunching=false;
     static constexpr size_t kFieldMax = 120;
     static constexpr int kMaxTodos = 50, kMaxHosts = 12;
     void CommitField(); // enter: the typed line joins its list
@@ -340,6 +382,7 @@ public:
 
     sys::Bright bright;
     int brightPct = -1; // -1 hides brightness slider
+    UINT_PTR brightTicket=0; // current async read or user write
 
     bool awake = false;
     int appIcon=0; // global app icon: black (default) or white; separate from theme and tray
@@ -397,6 +440,8 @@ public:
     int monitorPlacement = 0; // optional context-specific position and width per monitor
     int quickShelfKey = 0; // 0 off; 1 Win+Alt+V, 2 Ctrl+Alt+Shift+V, 3 Win+Alt+S
     bool quickShelfRegistered = false;
+    int findShortcut=1;
+    bool findRegistered=false;
     cove::MonitorPlacements monitorIslands;
     uint64_t monitorPlacementVersion=0; // no extra polling of monitors when settings are unchanged
     int MonitorWidth(const std::wstring& id, bool app) const;
@@ -431,9 +476,10 @@ public:
     int mediaLyrics = 0; // the media page shows them too, beside the song (off by default)
     int fahr = 0; // temperatures in fahrenheit; until it's set in settings, as the ini says
     bool settingsOpen = false;
+    bool primaryReorder=false; double primaryReorderAt=0; // session-only cue
     bool detailSettings = false, changedOnly = false;
     int settingsGroup = 0, settingsUndoSlot = -1, settingsUndoValue = 0, settingsFeatureBand=0;
-    static constexpr int kCoveHoverDefault = 550, kCoveHoverFloor = 300;
+    static constexpr int kCoveHoverDefault = 400, kCoveHoverFloor = 300;
     int HoverDwell(int requested) const { return contextualIsland ? (std::max)(kCoveHoverFloor, requested) : (std::max)(1, requested); }
     int textFace = 0, peekDelay = kCoveHoverDefault, motionSpeed = 100, motionSpring = 100;
     int islandDouble = 0;
@@ -487,6 +533,7 @@ public:
     sys::FileJob fileJob; // one at a time
     enum ShelfField { kShelfNone, kShelfSearch, kShelfNote, kShelfCollection };
     int shelfField = kShelfNone; // the shelf's field holding the keyboard
+    bool shelfOpenSaved=false; // explicit note creation, consumed on Shelf entry
     std::wstring shelfQuery, shelfEdit; // the search, and a note being typed
     uint64_t shelfNoteFor = 0;
     uint32_t shelfCollectionFor = 0;
@@ -530,6 +577,13 @@ public:
     int dashboardDetails=127; // CPU, memory, network, active session, tasks, power, storage
     bool dashboardEdit = false, dashboardInsights = false;
     int dashboardExtras = 0;
+    bool dashboardTrendPanel = true;
+    int dashboardTrends = cove::trends::Default, performanceThird = cove::trends::Gpu;
+    Hist gpuTrend{60,false}, diskTrend{60,false};
+    std::wstring performanceManager;
+    int performanceAction = 0; // 1 launch, 2 choose; dispatched after paint
+    void SetPerformanceDemand(bool gpu);
+    bool PerformanceGpuValid() const {return stats.gpu >= 0 && gpuTrend.Version()!=0;}
     bool dashboardTime = false, confirmTimeClear = false;
     sys::ProcLeaders dashboardLeaders;
     cove::attention::Summary dashboardAttention;
@@ -539,7 +593,8 @@ public:
     };
     const DriveReading& DashboardDrive();
     void SetDashboardDemand(int visible);
-    bool nowShortcutEdit = false;
+    bool nowShortcutEdit = false, nowNotes = false;
+    uint64_t nowRemoveNote = 0;
     int IslandActivity() const {
         if (!contextualIsland || !activityBubble) return kActNone;
         const int active = Activity();
@@ -575,7 +630,7 @@ public:
     float ActivityFrac(int act=-1) const; // its ring, 0..1
     int rememberPage = 1, defaultPage = 0, lastPage = 0; // legacy rail only, by identity
     int initialTab = 0; // contextual drawer: explicit ordinary initial tab, Now by default
-    enum PageId { kPgHome, kPgMedia, kPgSystem, kPgNetwork, kPgTools, kPgShelf, kPgWidgets, kPgGames, kPgCapture, kPgToday, kPgControls, kPgLaunch, kPgScenes, kPgFind, kPgClassic, kPageIds }; // what a page is, wherever it sits on the rail; new ones go last, the numbers are saved
+    enum PageId { kPgHome, kPgMedia, kPgSystem, kPgNetwork, kPgTools, kPgShelf, kPgWidgets, kPgGames, kPgCapture, kPgToday, kPgControls, kPgLaunch, kPgScenes, kPgFind, kPgClassic, kPgLinks, kPageIds }; // what a page is, wherever it sits on the rail; new ones go last, the numbers are saved
     GameLog games; // what's being played and what was: the games page and its pills
     int gameDetect = 1; // games are noticed as they come to the front
     int gamePill = 1; // a pill with the game's picture when one starts
@@ -635,7 +690,7 @@ public:
     int capCopy = 1, capSave = 1, capEdit = 0, capCursor = 0, capFormat = 0, capQuality = 92;
     int capRecentOpen = 0; // the capture page's list of what was caught lately: folded away until asked for
     int recCodec = 0, recRate = 1, recMbps = 16, recQuality = 70, recFps = 60, recHeight = 0, recKeySecs = 2, recFrag = 0, recSound = 1, recMic = 0, recCursor = 1, recClicks = 0;
-    enum CapAsk { kCapNone, kCapShot, kCapRecord, kCapStop };
+    enum CapAsk { kCapNone, kCapShot, kCapRecord, kCapStop, kCapScreen };
     int capAsk = kCapNone; // what the page asks the drawer to start after the frame
     std::wstring capOpen; // a saved screenshot the page asks to open in the editor
     int capDelay = 0; // seconds before a screenshot asked from the page
@@ -921,6 +976,7 @@ private:
     DriveReading dashboardDrive;
     ULONGLONG dashboardPowerAt = 0;
     int panelInsights = 0; // UI thread
+    bool performanceGpu = false, priorTrendsGpu = false;
     bool wantSpotlight = false;
     uint64_t spotlightEpoch = 0;
     sys::ProcLeaders newLeaders;

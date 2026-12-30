@@ -84,7 +84,7 @@ struct Shelf::Work {
     };
     std::mutex lock; // guards everything below
     Lane local, remote;
-    struct IconJob { std::wstring source,path; uint64_t signature=0,epoch=0; };
+    struct IconJob { std::wstring source,path; uint64_t signature=0,epoch=0; std::wstring package; };
     struct IconResult { std::wstring source; uint64_t signature=0,epoch=0; std::shared_ptr<const std::vector<uint32_t>> pixels; };
     std::deque<IconJob> iconJobs; // local lane, bounded; path is ephemeral and never serialized
     std::vector<IconResult> iconDone;

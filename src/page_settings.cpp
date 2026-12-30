@@ -1,3 +1,4 @@
+#include "text_entry.h"
 // Settings as a set of small visual instruments: a color orb, material swatches, a miniature monitor to dock on,
 // miniature screens, a miniature island. You touch the thing itself instead of reading rows of options.
 #include <cmath>
@@ -121,14 +122,15 @@ void Orb(PageCtx& p, D2D1_POINT_2F o, float R, bool live) { // hue ring around a
 
     Color ink = custom ? tinted.onAccent : t.onAccent;
     D2D1_RECT_F label = {o.x - R, o.y - 10, o.x + R, o.y + 10};
-    if (m.hexFocus && m.hexTarget == 0) {
-        std::wstring shown = L"#" + m.hexEdit;
-        c.Text(shown, label, Weight::Medium, 13, ink, Align::Center);
-        if (std::fmod(ui.Now(), 1.0) < 0.55) { // caret blinks while typing
-            float cx = o.x + shown.size() * 4.3f + 1;
-            c.Line({cx, o.y - 8}, {cx, o.y + 8}, ink, 1.5f);
+    if(m.hexFocus&&m.hexTarget==0){
+        // Ring dragging remains owned by the existing orb control.
+        if(!ringDrag){
+            ui.MarkText(id);
+            const float width=(std::min)(Width(label),75.f);
+            const auto text=Rect(o.x-width/2+8,label.top,width-8,Height(label));
+            c.Text(L"#",Rect(text.left-8,text.top,8,Height(text)),Weight::Medium,13,ink);
+            cove::text_entry::Draw(ui,t,id,text,m.hexEdit,m.EditFor(Model::kTextHex),!m.textFocusSuspended,L"",Weight::Medium,13,ink);
         }
-        ui.KeepAlive();
     } else {
         c.Text(custom ? L"#" + HexText(m.accentHex) : std::wstring(m.accentMode == Model::kAccentWindows ? L"Windows" : L"Wallpaper"), label, Weight::Medium, custom ? 13.0f : 11.5f, ink, Align::Center);
     }
@@ -327,16 +329,13 @@ void Chip(PageCtx& p, const D2D1_RECT_F& r, int which, const wchar_t* name, bool
     c.Dot(dot, rad - 5, Color::Rgb((uint32_t)(Pick(m, which) & 0xFFFFFF)));
     c.Ring(dot, rad - 5, t.hairTop, 1);
     D2D1_RECT_F label = {dot.x + rad - 1, r.top, r.right - 6, r.bottom};
-    std::wstring hex = L"#" + (typing ? m.hexEdit : HexText(Pick(m, which)));
-    c.Text(typing || on ? hex : std::wstring(name), label, Weight::Medium, 11, typing || on ? t.text : t.textDim);
-    if (typing) {
-        if (std::fmod(ui.Now(), 1.0) < 0.55) { // caret while typing
-            float cx = label.left + hex.size() * 6.6f + 1;
-            c.Line({cx, dot.y - 7}, {cx, dot.y + 7}, t.text, 1.5f);
-        }
-        ui.KeepAlive();
+    ui.MarkText(id);
+    if(typing){
+        c.Text(L"#",Rect(label.left,label.top,7,Height(label)),Weight::Medium,11,t.text);
+        auto editable=label;editable.left+=8;
+        cove::text_entry::Draw(ui,t,id,editable,m.hexEdit,m.EditFor(Model::kTextHex),!m.textFocusSuspended,L"",Weight::Medium,11);
         if (ui.In().pressed && !Inside(r, ui.In().mouse)) m.CommitHex(); // clicked away: keep it if it's a color
-    }
+    }else c.Text(on?L"#"+HexText(Pick(m,which)):std::wstring(name),label,Weight::Medium,11,on?t.text:t.textDim);
     if (h.clicked) {
         if (!on) wheelPick = which; // first tap picks the handle
         else if (!typing) { // second tap types its hex
@@ -768,7 +767,7 @@ void FindField(PageCtx& p, const D2D1_RECT_F& r, bool live) { // no box until it
     float mid = (r.top + r.bottom) / 2;
     if (typed && w::IconBtn(ui, t, Ui::Id("set.find.x"), {r.right - kFindH / 2, mid}, kFindH - 6, glyph::Close, 13)) m.setQuery.clear(), m.setSearch = true;
     uint32_t id = Ui::Id("set.find");
-    Ui::Hit h = live ? ui.Button(id, typed ? Rect(r.left, r.top, Width(r) - kFindX, Height(r)) : r) : Ui::Hit{};
+    Ui::Hit h = live ? ui.Button(id, typed ? Rect(r.left, r.top, Width(r) - kFindX, Height(r)) : r) : Ui::Hit{};if(live)ui.MarkText(id);
     ui.Name(L"Search settings", m.setQuery);
     if (h.clicked) m.setSearch = true;
     else if (m.setSearch && !typed && ui.In().pressed && !Inside(r, ui.In().mouse)) m.setSearch = false; // a click elsewhere puts an empty search away
@@ -779,13 +778,9 @@ void FindField(PageCtx& p, const D2D1_RECT_F& r, bool live) { // no box until it
     D2D1_POINT_2F ic = {r.left + kFindPad + kFindIcon / 2 - 2, mid};
     c.Icon(glyph::Search, ic, kFindIcon + 2, t.textLow.Mix(t.accentHi, on), false);
     float tx = ic.x + kFindIcon / 2 + 8, tw = r.right - tx - (typed ? kFindX : 10);
-    D2D1_RECT_F tr = Rect(tx, mid - 8, tw, 16);
-    if (typed) c.Text(m.setQuery, tr, Weight::Regular, kFindText, t.text);
-    else c.Text(on > 0.5f ? L"Search settings" : L"Search", tr, Weight::Regular, kFindText, t.textLow);
-    if (m.setSearch) { // a steady caret: nothing has to redraw while it waits
-        float cx = tx + (typed ? (std::min)(c.Measure(m.setQuery, Weight::Regular, kFindText), tw) : 0) + 1;
-        c.Line({cx, mid - 7}, {cx, mid + 7}, t.accentHi.Alpha(on), 1.5f);
-    }
+    D2D1_RECT_F tr = Rect(tx,r.top,tw,Height(r));
+    if(m.setSearch)cove::text_entry::Draw(ui,t,id,tr,m.setQuery,m.EditFor(Model::kTextSettings),!m.textFocusSuspended,L"Search settings",Weight::Regular,kFindText);
+    else c.TextOnce(typed?m.setQuery:L"Search",tr,Weight::Regular,kFindText,typed?t.text:t.textLow);
 }
 
 void Results(PageCtx& p, const D2D1_RECT_F& area, bool live) { // in place of the cards while something's typed: best first, the match lit
@@ -882,6 +877,7 @@ void QuickSettings(PageCtx& p, float k) {
     static const wchar_t* const clicks[] = {L"Off", L"Today", L"Shelf", L"Search"};
     static const wchar_t* const initialTabs[] = {L"Now",L"Today",L"Shelf",L"Controls",L"Dashboard",L"Scenes"};
     static const wchar_t* const quickShelfKeys[] = {L"Off", L"Win+Alt+V", L"Ctrl+Alt+Shift+V", L"Win+Alt+S"};
+    static const wchar_t* const findKeys[]={L"Off",L"Win+Alt+F",L"Ctrl+Alt+F",L"Alt+Space",L"Ctrl+Space"};
     Option options[] = {
         {0, L"Follow Windows", &m.followSystem, L"FollowWindows", 0},
         {0, L"Font", &m.textFace, L"CoveFont", 0, 0, 3, 1, L"", faces},
@@ -917,6 +913,8 @@ void QuickSettings(PageCtx& p, float k) {
         {3, L"Music adaptive theme", &m.musicAdaptiveTheme, L"CoveAdaptiveMusic", 0},
         {1, L"Initial tab", &m.initialTab, L"CoveInitialTab", 0, 0, 5, 1, L"", initialTabs},
         {0, L"App icon", &m.appIcon, L"CoveAppIcon", 0, 0, 1, 1, L"", appIcons},
+        {1, L"Links in navigation", &m.launchTab, L"CoveLaunchTab", 1},
+        {4, L"Find", &m.findShortcut, L"CoveFindShortcut", 1, 0, 4, 1, L"", findKeys},
     };
     auto chip = [&](int id, D2D1_RECT_F bounds, const wchar_t* text, bool on = false) {
         bool clicked = w::Chip(ui, t, Ui::Id("cq.button", id), bounds, text, on);
@@ -968,18 +966,32 @@ void QuickSettings(PageCtx& p, float k) {
     } else {
         float groupH = slim ? 35.f : std::min(42.f,(Height(r)-2)/6);
         float groupW = slim ? Width(r) / 3 : 168.f;
+        D2D1_RECT_F groupBoxes[6]{};
+        Ui::Hit groupHits[6]{};
         for (int i = 0; i < 6; ++i) {
-            auto box = Rect(r.left + (slim ? i % 3 * groupW : 0), r.top + (slim ? i / 3 : i) * groupH, groupW - 4, groupH - 3);
-            auto hit = ui.Button(Ui::Id("cq.group", i), box);
+            groupBoxes[i] = Rect(r.left + (slim ? i % 3 * groupW : 0), r.top + (slim ? i / 3 : i) * groupH, groupW - 4, groupH - 3);
+            groupHits[i] = ui.Button(Ui::Id("cq.group", i), groupBoxes[i]);
             ui.Name(groups[i]);
-            ui.Mark(Ui::Role::Toggle, i == m.settingsGroup);
-            if (hit.clicked) m.settingsGroup = i, m.styleStatus.clear(), ui.Wake();
+            if (groupHits[i].clicked) m.settingsGroup = i, m.styleStatus.clear(), ui.Wake();
+        }
+        for (int i = 0; i < 6; ++i) {
+            const auto box=groupBoxes[i];const auto hit=groupHits[i];
             bool on = i == m.settingsGroup;
+            ui.MarkToggle(Ui::Id("cq.group",i),on);
             if (on || hit.hover) c.Fill(box, 10, on ? t.accent.Alpha(.16f) : t.track);
             float cy = (box.top + box.bottom) / 2;
             auto fg = on ? t.accentHi : t.text;
-            if (!slim) c.Icon(icons[i], {box.left + 19, cy}, 18, fg);
-            c.Text(groups[i], Inset(box, slim ? 1.f : 37.f, 0), Weight::Medium, 13, fg, slim ? Align::Center : Align::Left);
+            const float labelW=c.Measure(groups[i],Weight::Medium,13);
+            if(!slim){
+                w::MotionIcon(c,icons[i],{box.left+19,cy},18,fg,false,
+                    w::IconCue(ui,icons[i],Ui::Id("cq.group",i),hit.clicked));
+                c.Text(groups[i],Inset(box,37.f,0),Weight::Medium,13,fg,Align::Left);
+            }else if(labelW+25.f<=Width(box)){
+                const float start=(box.left+box.right-labelW-23.f)*.5f;
+                w::MotionIcon(c,icons[i],{start+8.f,cy},16,fg,false,
+                    w::IconCue(ui,icons[i],Ui::Id("cq.group",i),hit.clicked));
+                c.Text(groups[i],Rect(start+21.f,box.top,labelW+2.f,Height(box)),Weight::Medium,13,fg,Align::Left);
+            }else c.Text(groups[i],Inset(box,1.f,0),Weight::Medium,13,fg,Align::Center);
         }
         if (slim) r.top += 78;
         else r.left += groupW + 14;
@@ -1032,7 +1044,8 @@ void QuickSettings(PageCtx& p, float k) {
             bool changed=option.initial!=*option.field;
             int value = *option.field;
             float mid = y + h / 2, end = r.right - 34;
-            float space = option.field==&m.appIcon?141.f:option.hi == 1 ? 55.f : option.field==&m.quickShelfKey?std::min(200.f,width-118): (option.field==&m.coveMotion || option.field==&m.coveTransition)?(width>=350?178.f:148.f):141.f;
+            const bool shortcut=option.field==&m.quickShelfKey||option.field==&m.findShortcut;
+            float space = option.field==&m.appIcon?141.f:option.hi == 1 ? 55.f : shortcut?std::min(200.f,width-118): (option.field==&m.coveMotion || option.field==&m.coveTransition)?(width>=350?178.f:148.f):141.f;
             c.Text(option.label, Rect(x + 2, y, width - space - 38, h), Weight::Regular, 13, t.text);
             if(option.field==&m.appIcon){
                 int pick=Segmented(ui,t,"cq.appicon.pick",Rect(end-134.f,mid-14,134.f,28),option.choices,2,value,true);
@@ -1047,10 +1060,10 @@ void QuickSettings(PageCtx& p, float k) {
                 if(pick>=0)change(i,pick);
             } else {
                 std::wstring display = option.choices ? std::wstring(option.choices[value]) : std::to_wstring(value) + option.unit;
-                const float stepSpace=option.field==&m.quickShelfKey?space:140.f;
+                const float stepSpace=shortcut?space:140.f;
                 if (chip(100 + 2 * i, Rect(end - stepSpace, mid - 15, 30, 30), L"−")) change(i, value - option.step);
                 ui.Name(option.field==&m.initialTab?L"Previous initial tab":std::wstring(L"Decrease ") + option.label, display);
-                c.Text(display, Rect(end - stepSpace+30, mid - 15, stepSpace-60, 30), Weight::Medium, option.field==&m.quickShelfKey?11.f:13.f, t.text, Align::Center);
+                c.Text(display, Rect(end - stepSpace+30, mid - 15, stepSpace-60, 30), Weight::Medium, shortcut?11.f:13.f, t.text, Align::Center);
                 if (chip(101 + 2 * i, Rect(end - 30, mid - 15, 30, 30), L"+")) change(i, value + option.step);
                 ui.Name(option.field==&m.initialTab?L"Next initial tab":std::wstring(L"Increase ") + option.label, display);
             }
@@ -1077,14 +1090,16 @@ void QuickSettings(PageCtx& p, float k) {
         int group = m.settingsGroup;
         if(!m.changedOnly)y+=w::kSpace8; // separate secondary actions from the final option rule
         if (!m.changedOnly && group == 0) {
-            float third = (width - 12) / 3;
+            const float usable=width-12;
+            const float themesW=width>=290.f?usable*.42f:usable/3.f;
+            const float third=(usable-themesW)*.5f;
             float by = y + (h - 32) / 2;
-            if (chip(20, Rect(x, by, third, 32), L"Themes")) {
+            if (chip(20, Rect(x, by, themesW, 32), L"Themes")) {
                 m.BeginAppearancePreview();ui.Wake();
             }
-            if (chip(21, Rect(x + third + 6, by, third, 32), L"Copy style"))
+            if (chip(21, Rect(x + themesW + 6, by, third, 32), L"Copy style"))
                 m.styleStatus = sys::CopyText(m.StyleCode()) ? L"Style copied" : L"Clipboard busy";
-            if (chip(22, Rect(x + 2 * third + 12, by, third, 32), L"Paste style")) {
+            if (chip(22, Rect(x + themesW + third + 12, by, third, 32), L"Paste style")) {
                 m.styleStatus = m.LoadStyle(sys::ClipText()) ? L"Style applied" : L"Invalid style code";
                 m.settingsUndoSlot = -1;
             }
@@ -1117,14 +1132,24 @@ void QuickSettings(PageCtx& p, float k) {
         } else if (!m.changedOnly) {
             static const wchar_t* const actions[] = {L"", L"Customize island", L"Motion details", L"Weather and city", L"Opening and shortcuts", L"Backup and restore"};
             static const wchar_t* const destinations[] = {L"", L"", L"Motion", L"Weather", L"Opening", L"Backup"};
-            float actionW=group==5?(width-6)*.5f:std::min(width,200.f);
-            if (chip(40, Rect(x, y + (h - 32) / 2, actionW, 32), actions[group])) {
+            float actionW=(group==5||(group==1&&m.contextualIsland))?(width-6)*.5f:std::min(width,200.f);
+            if (chip(40, Rect(x, y + (h - 32) / 2, actionW, 32), group==1&&actionW<128.f?L"Edit island":actions[group])) {
                 if (group == 1) m.deskEditAsk = true;
                 else go(destinations[group], group > 2);
             }
+            if(group==1&&m.contextualIsland){
+                if(chip(42,Rect(x+actionW+6,y+(h-32)/2,actionW,32),L"Reorder tabs")){
+                    m.CloseSettings();m.primaryReorder=true;m.primaryReorderAt=ui.Now();ui.Wake();
+                }
+                ui.Name(L"Reorder tabs",L"Drag the six ordinary tabs; Search and Links stay fixed.");
+            }
             if(group==4){
-                const wchar_t* note=m.quickShelfKey>0&&!m.quickShelfRegistered?L"Shortcut unavailable. Pick a different one.":L"Quick Shelf opens near your cursor when enabled.";
-                c.Text(note,Rect(x+2,y+36,width-4,26),Weight::Regular,11.5f,m.quickShelfKey>0&&!m.quickShelfRegistered?kDanger:t.textDim);
+                const bool findClash=m.findShortcut&&!m.findRegistered,shelfClash=m.quickShelfKey&&!m.quickShelfRegistered;
+                const auto note=findClash&&shelfClash?L"Find and Quick Shelf shortcuts unavailable.":
+                    findClash?L"Find shortcut unavailable. Choose another.":
+                    shelfClash?L"Quick Shelf shortcut unavailable. Choose another.":
+                    m.findShortcut>=3?L"Space shortcuts may conflict with other apps.":L"Choose Off to disable a shortcut.";
+                c.Text(note,Rect(x+2,y+36,width-4,26),Weight::Regular,11.5f,findClash||shelfClash?kDanger:t.textDim);
             }else if(group==5){
                 if(chip(41,Rect(x+actionW+6,y+(h-32)/2,actionW,32),L"Replay tour")){m.tourAsk=true;ui.Wake();}
             }

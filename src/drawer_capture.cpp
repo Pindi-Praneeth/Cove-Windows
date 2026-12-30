@@ -477,7 +477,7 @@ void Drawer::CapAsk(int what) {
     QueryPerformanceCounter(&benchAsked);
 #endif
     capPending = what;
-    UINT wait = what == Model::kCapShot && model.capDelay > 0 ? (UINT)model.capDelay * kSecMs : 0;
+    UINT wait = (what == Model::kCapShot || what == Model::kCapScreen) && model.capDelay > 0 ? (UINT)model.capDelay * kSecMs : 0;
     if (opened && !fromKey) Close(), wait = (std::max)(wait, kCapSettleMs); // asked from the panel: it never lands in its own screenshot
     if (wait) SetTimer(hwnd, kCapTimer, wait, nullptr);
     else CapGrab();
@@ -487,9 +487,10 @@ void Drawer::CapGrab() {
     int what = capPending;
     capPending = 0;
     if (!what || shotPick || shotEdit) return;
-    shotUse = what == Model::kCapShot ? ShotOverlay::kShot : ShotOverlay::kRecord; // a recording's window, screen or area is picked on the overlay too
-    bool cursor = what == Model::kCapShot && model.capCursor;
-    bool keepHdr = what == Model::kCapShot && model.capFormat == sys::grab::kJxr; // nothing else has a use for it
+    const bool screenshot = what == Model::kCapShot || what == Model::kCapScreen;
+    shotUse = screenshot ? ShotOverlay::kShot : ShotOverlay::kRecord; // a recording's window, screen or area is picked on the overlay too
+    bool cursor = screenshot && model.capCursor;
+    bool keepHdr = screenshot && model.capFormat == sys::grab::kJxr; // nothing else has a use for it
     auto screens = sys::grab::Screens(cursor, keepHdr); // every screen, in the same instant
     if (screens.empty()) {
         Peek(L"Nothing could be caught", L"Windows wouldn't hand the screen over", glyph::Close, Model::kPgCapture);
@@ -498,7 +499,7 @@ void Drawer::CapGrab() {
 #ifdef SHOT_BENCH
     QueryPerformanceCounter(&benchCaught);
 #endif
-    shotPick = std::make_unique<ShotOverlay>(std::move(screens), shotUse, ShotOverlay::kRegion, cursor);
+    shotPick = std::make_unique<ShotOverlay>(std::move(screens), shotUse, what == Model::kCapScreen ? ShotOverlay::kScreen : ShotOverlay::kRegion, cursor);
     if (!shotPick->Ok()) {
         shotPick.reset();
         Peek(L"The screen couldn't be held", L"The graphics card said no", glyph::Close, Model::kPgCapture);

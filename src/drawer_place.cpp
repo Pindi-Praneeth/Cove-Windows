@@ -224,7 +224,7 @@ void Drawer::OnDeskTimer(bool fromWindows) {
         if (island) SampleInk();
     }
     deskOver = overNow;
-    if (!opened) SyncStay(); // shows or goes now, not on the next second
+    if (!opened) SyncStay(true); // desk ownership was already synchronized above
 }
 
 void Drawer::ApplyPlace() {
@@ -432,7 +432,7 @@ void Drawer::Retract() { // the open panel and every hover state gone at once, n
     }
     {
         model.CancelPass(); // a password being typed never outlives the panel
-        KillTimer(hwnd, kHoverTimer);
+        KillTimer(hwnd, kHoverTimer);hoverIntent.Cancel();
         KillTimer(hwnd, kCloseTimer);
         KillTimer(hwnd, kPeekTimer);
         trimOwed = true; // the panel or the pill went, or a capture is about to have the screen

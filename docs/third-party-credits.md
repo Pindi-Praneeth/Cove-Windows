@@ -9,8 +9,10 @@ Cove is an independently maintained derivative of [Astraeus 2.10.0 by Icetist](h
 
 The verified Cove executable is unsigned. Original Astraeus site, screenshots, site dependencies, funding and signing metadata are intentionally absent from this clean public snapshot; the private development records are retained.
 
+- Hugging Face provider artwork: [provenance and permission](../LICENSES/Launch-AI-marks.md). User-chosen local icons are not bundled.
+
 ## Optional services
-- Forecast and city data: [Open-Meteo](https://open-meteo.com/en/license), CC BY 4.0 data with attribution. Free service is noncommercial, with limits ([terms](https://open-meteo.com/en/terms)).
+- Forecast and city data: [Open-Meteo](https://open-meteo.com/en/license), CC BY 4.0 data with attribution; Cove formats the original forecast data (including unit conversion and display summaries). Free service is noncommercial, with limits ([terms](https://open-meteo.com/en/terms)).
 - Automatic location: [IP-API](https://ip-api.com/docs/legal), optional and disabled by default. The free endpoint is HTTP, noncommercial; choose a city instead to use Open-Meteo's HTTPS geocoding.
 - Public IP diagnosis: [ipify](https://www.ipify.org/), only when the related functionality is requested.
 - Optional lyric lookup uses [LRCLIB](https://lrclib.net/), [NetEase Cloud Music](https://music.163.com/) and [Kugou](https://www.kugou.com/). Provider availability and rights vary; Cove does not distribute a lyric catalog, bundle song recordings or grant rights to third-party lyrics.

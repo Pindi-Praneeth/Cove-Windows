@@ -1,6 +1,8 @@
+#include "primary_nav_order.h"
 #include "verification.h"
 #include "completion.h"
 #include "model.h"
+#include "brightness_request_policy.h"
 #include "browser_song_policy.h"
 #include "appearance_policy.h"
 #include "app_icons.h"
@@ -160,7 +162,7 @@ std::vector<std::wstring> SplitLines(const std::wstring& s) {
     return out;
 }
 
-const wchar_t* const kPageKeys[Model::kPageIds] = {L"home", L"media", L"system", L"network", L"tools", L"shelf", L"widgets", L"games", L"capture", L"today", L"controls", L"launch", L"scenes", L"find", L"classic"};
+const wchar_t* const kPageKeys[Model::kPageIds] = {L"home", L"media", L"system", L"network", L"tools", L"shelf", L"widgets", L"games", L"capture", L"today", L"controls", L"launch", L"scenes", L"find", L"classic", L"links"};
 const wchar_t* const kTileKeys[Model::kToolTiles] = {L"screenshot", L"color", L"awake", L"notifications", L"dnd", L"saver", L"airplane", L"settings", L"workspaces", L"language", L"bin", L"updates", L"nightlight", L"hdr", L"hotspot", L"nearby"};
 constexpr wchar_t kNoneVal[] = L"none"; // every tile taken off: an empty text would read as never set
 
@@ -231,6 +233,8 @@ Model::Model(const Config& c) : cfg(c), portable(sys::IsPortable()), look(sys::R
     }
     monitorPlacement = !!sys::ReadNum(L"MonitorPlacement",0);
     quickShelfKey = std::clamp(sys::ReadNum(L"QuickShelfKey",0),0,3);
+    findShortcut=sys::ReadNum(L"CoveFindShortcut",1);
+    if(findShortcut<0||findShortcut>4)findShortcut=0;
     LoadMonitorIslands();
     islandSecs = (std::clamp)(sys::ReadNum(L"IslandSecs", 0), -1, kIslandMaxSecs);
     int iniHex = ((int)(cfg.themeCol.r * 255 + 0.5f) << 16) | ((int)(cfg.themeCol.g * 255 + 0.5f) << 8) | (int)(cfg.themeCol.b * 255 + 0.5f);
@@ -292,8 +296,12 @@ Model::Model(const Config& c) : cfg(c), portable(sys::IsPortable()), look(sys::R
     dashboardWorkspace=sys::ReadNum(L"CoveDashboardWorkspace",0)==1?1:0;
     // Ignore old CoveDashboardView; old tile data stays intact for rollback.
     dashboardMask = std::clamp(sys::ReadNum(L"CoveDashboardSections",7),1,7);
-    dashboardExtras=sys::dashboard::Extras(sys::ReadNum(L"CoveDashboardExtras",0));
-    dashboardDetails=std::clamp(sys::ReadNum(L"CoveDashboardDetails",127),1,127);
+    dashboardExtras=sys::dashboard::Extras(sys::ReadNum(L"CoveDashboardExtras",0)) & (sys::dashboard::Spotlight | sys::dashboard::Attention);
+    dashboardTrends=cove::trends::Normalize(sys::ReadNum(L"CoveDashboardTrends",cove::trends::Default));
+    performanceThird=cove::trends::Third(sys::ReadNum(L"CovePerformanceThird",cove::trends::Gpu));
+    performanceManager=sys::ReadText(L"CovePerformanceManager");
+    if(!cove::trends::ValidExe(performanceManager))performanceManager.clear();
+    dashboardDetails=std::clamp(sys::ReadNum(L"CoveDashboardDetails",127),1,255);
     for(int group:{7,24,96})if(!(dashboardDetails&group))dashboardDetails|=group;
     // At least one of the three independent sections remains visible.
     nowTimerMins = std::clamp(sys::ReadNum(L"CoveQuickTimerMins", 15), 1, 1440);
@@ -303,8 +311,11 @@ Model::Model(const Config& c) : cfg(c), portable(sys::IsPortable()), look(sys::R
     initialTab=cove::ReadInitialTab(sys::ReadNum(L"CoveInitialTab",cove::kInitialTabUnset),legacyDefault);
     defaultPage = (std::clamp)(legacyDefault, 0, kPageIds - 1); // identities: the numbers saved before the rail could change still mean the same pages
     lastPage = (std::clamp)(sys::ReadNum(L"LastPage", 0), 0, kPageIds - 1);
+    launchTab=flag(L"CoveLaunchTab",1);
+    launchLinks=cove::launch::Decode(sys::ReadText(L"CoveLaunchLinks"));
     pages = ParseList(sys::ReadText(kPagesVal), kPageKeys, kPageIds);
-    if (contextualIsland || pages.empty()) pages = DefaultPages();
+    if(contextualIsland)pages=cove::primary_nav::Normalize(ParseList(sys::ReadText(L"CovePrimaryOrder"),kPageKeys,kPageIds),DefaultPages());
+    else if(pages.empty())pages=DefaultPages();
     std::wstring tl = sys::ReadText(kTilesVal);
     tiles = tl.empty() ? DefaultTiles() : ParseList(tl, kTileKeys, kToolTiles);
     std::wstring hm = sys::ReadText(kHomeVal);
@@ -550,7 +561,10 @@ void Model::CommitShelfNote() {
         shelfCollectionFor=0;
     }else if (shelfField == kShelfNote) {
         if (shelfNoteFor) shelf.SetNote(shelfNoteFor, shelfEdit);
-        else if (!shelfEdit.empty() && shelf.AddText(shelfEdit)) shelfQuery.clear();
+        else if (!shelfEdit.empty()) {
+            const bool saved=nowNotes?shelf.AddQuickNote(shelfEdit):shelf.AddText(shelfEdit);
+            if(saved)shelfQuery.clear();
+        }
     }
     shelfField = kShelfNone;
     shelfNoteFor = 0;
@@ -577,7 +591,10 @@ void Model::Start(HWND hwnd) {
     share.Notify(hwnd, WM_APP_SHARE);
     PollShared(); // halobar may already be handing its pills over, and its theme may be ours
     lyrics.Notify(hwnd,WM_APP_LYRICS);
-    media.Start(hwnd, WM_APP_MEDIA);
+    // The optional quiet performance fixture must not subscribe to the
+    // tester's real media playback. Existing fixture commands and normal
+    // Cove sessions keep their original behavior for a matched comparison.
+    if(!verification::quietPerf)media.Start(hwnd, WM_APP_MEDIA);
     radios.Start(hwnd, WM_APP_RADIOS);
     cals.Sync(hwnd, WM_APP_CAL, 0); // the month's dots are ready by the time the calendar first opens
     HoldJoinKey();
@@ -628,8 +645,13 @@ const Model::DriveReading& Model::DashboardDrive() {
 }
 
 void Model::SetDashboardDemand(int visible) {
-    const int demand = panelLive ? visible & dashboardExtras : 0;
-    if (demand == panelInsights) return;
+    const int demand = panelLive ? visible & (dashboardExtras | sys::dashboard::Trends) : 0;
+    const bool wantsTrendGpu=(demand & sys::dashboard::Trends) && cove::trends::HasVisible(dashboardTrends,cove::trends::Gpu,dashboardDetails);
+    const bool gpuChanged=wantsTrendGpu!=priorTrendsGpu;
+    priorTrendsGpu=wantsTrendGpu;
+    if(!wantsTrendGpu&&!performanceGpu&&gpuChanged)gpuTrend=Hist(60,false);
+    if (demand == panelInsights) {if(gpuChanged)ApplyLive();return;}
+    if (!(demand & sys::dashboard::Trends) && !performanceGpu)gpuTrend=Hist(60,false);
     if ((demand ^ panelInsights) & sys::dashboard::Attention) {
         dashboardAttention = {};
         dashboardPowerAt = 0;
@@ -642,11 +664,13 @@ void Model::SetDashboardDemand(int visible) {
         newLeaders = {};
     }
     panelInsights = demand;
+    ApplyLive();
     wake.notify_all();
 }
 
 void Model::SetLive(bool active, bool processes, bool ping) {
     if (!active || processes || ping) SetDashboardDemand(0);
+    if (!active) SetPerformanceDemand(false);
     if (!active) CloseMixer(); // the audio sessions and icons go with the panel
     bool woke = active != panelLive;
     panelLive = active;
@@ -676,13 +700,22 @@ void Model::SetPillMeters(bool gpu, bool meters) {
     ApplyLive();
 }
 
+void Model::SetPerformanceDemand(bool gpu) {
+    if(performanceGpu==gpu)return;
+    performanceGpu=gpu;
+    if(!gpu && !(panelInsights & sys::dashboard::Trends))gpuTrend=Hist(60,false);
+    ApplyLive();
+}
+
 void Model::ApplyLive() { // the panel's wishes and the dashboards', together
     constexpr int kBoardGpuSec = 5; // a dashboard's gpu gauge: a look every few seconds
     constexpr int kPillGpuSec = 2; // a pill's: lively, without paying for windows' costly counter every second
-    sys::GpuWanted(panelProcs || pillGpu ? kPillGpuSec : boardsUp > 0 && BoardHas(kBdGpu) ? kBoardGpuSec : 0); // the system page reads it every second, nobody else at all
+    const bool trendsGpu=(panelInsights & sys::dashboard::Trends) && cove::trends::HasVisible(dashboardTrends,cove::trends::Gpu,dashboardDetails);
+    const bool extraGpu=panelLive&&(performanceGpu||trendsGpu);
+    sys::GpuWanted(panelProcs || pillGpu ? kPillGpuSec : extraGpu || (boardsUp > 0 && BoardHas(kBdGpu)) ? kBoardGpuSec : 0); // the system page reads it every second, nobody else at all
     bool up = boardsUp > 0, gauges = up && (BoardHas(kBdCpu) || BoardHas(kBdGpu) || BoardHas(kBdRam) || BoardHas(kBdProcs)); // the gauges come from the worker's sample
     bool list = panelProcs || (up && BoardHas(kBdProcs)); // walking every process is the costly part: only where a list shows it
-    bool active = panelLive || up || pillGpu, processes = panelProcs || gauges || pillGpu, ping = panelPing; // the pill's reading comes from the worker's sample too; the process list stays off
+    bool active = panelLive || up || pillGpu, processes = panelProcs || gauges || pillGpu || extraGpu, ping = panelPing; // the pill's reading comes from the worker's sample too; the process list stays off
     shown = panelLive || (up && (BoardHas(kBdCpu) || BoardHas(kBdRam) || BoardHas(kBdNet))); // ui thread: graphs sampled every second only while one shows
     {
         std::lock_guard<std::mutex> guard(lock);
@@ -767,7 +800,10 @@ void Model::OnStats() {
     std::lock_guard<std::mutex> guard(lock);
     if (!ready) return; // stale or duplicate post
     ready = false;
-    if (wantProcs && statsReady) stats = newStats;
+    if (wantProcs && statsReady) {
+        stats = newStats;
+        if((performanceGpu || (panelInsights & sys::dashboard::Trends)) && stats.gpu>=0)gpuTrend.Push(static_cast<float>(stats.gpu));
+    }
     if (wantList && listReady) procs = newProcs;
     statsReady = listReady = false;
     if (wantSpotlight) dashboardLeaders = newLeaders;
@@ -843,6 +879,10 @@ void Model::Sample(int seconds) {
     const bool memoryRead = GlobalMemoryStatusEx(&m) != FALSE;
     if (memoryRead)
         for (int k = 0; k < seconds; ++k) ramHist.Push(m.dwMemoryLoad / 100.0f); // percent -> 0..1
+    if (panelInsights & sys::dashboard::Trends && cove::trends::HasVisible(dashboardTrends,cove::trends::Disk,dashboardDetails)) {
+        const auto& drive=DashboardDrive();
+        if(drive.valid)diskTrend.Push(1.f-static_cast<float>(static_cast<double>(drive.available)/drive.total));
+    }
     if (panelInsights & sys::dashboard::Attention) {
         using namespace cove::attention;
         const auto now = GetTickCount64();
@@ -872,7 +912,7 @@ void Model::OnOpen() {
     if (portable) pwrMode = ReadPower(), ReadBattery(); // laptop shows power mode, desktop shows outputs
     else outs = sys::ListOuts(outId);
     if (vizOn) meter.Refresh();
-    bright.ReadAsync(notify, WM_APP_BRIGHT); // ddc/wmi is slow, result posted back
+    brightTicket=bright.ReadAsync(notify, WM_APP_BRIGHT); // slow WMI result must match this request
     weather.SetAutomaticAllowed(cfg.weather);
     if (WeatherOn()) weather.Refresh(notify, WM_APP_WEATHER);
     if (cfg.publicIp) netSrc.FetchWan(notify, WM_APP_WANIP); // async public ip lookup
@@ -954,8 +994,12 @@ void Model::PreloadLyrics(bool allowPaused,uint64_t now) {
         lyrics.Want(r.title,r.artist,r.album,r.seconds,track.strictLyrics);
 }
 
-void Model::OnBright(WPARAM value) {
-    brightPct = value == (WPARAM)-1 ? -1 : (int)value;
+bool Model::OnBright(WPARAM value,LPARAM ticket) {
+    if(!cove::brightness::ReplyMatches(brightTicket,static_cast<UINT_PTR>(ticket)))return false;
+    const int next=value<=100 ? static_cast<int>(value) : -1;
+    if(brightPct==next)return false;
+    brightPct=next;
+    return true;
 }
 
 void Model::OnWx() {
@@ -1091,7 +1135,7 @@ void Model::ToggleMic() {
 
 void Model::SetBright(float v) {
     brightPct = (int)(v * 100 + 0.5f);
-    bright.Set(brightPct);
+    brightTicket=bright.Set(brightPct,notify,WM_APP_BRIGHT);
 }
 
 void Model::SetAwake(bool on) {
@@ -1109,7 +1153,7 @@ void Model::SetPref(int& slot, const wchar_t* key, int value) {
         if(iconChanged&&onAppIconChanged)onAppIconChanged();
     }
     if (&slot == &contextualIsland) {
-        pages = contextualIsland ? DefaultPages() : ParseList(sys::ReadText(kPagesVal), kPageKeys, kPageIds);
+        pages = contextualIsland ? cove::primary_nav::Normalize(ParseList(sys::ReadText(L"CovePrimaryOrder"),kPageKeys,kPageIds),DefaultPages()) : ParseList(sys::ReadText(kPagesVal), kPageKeys, kPageIds);
         if (pages.empty()) pages = DefaultPages();
     }
     if (&slot == &followSystem) SyncWindowsColors();
@@ -1153,7 +1197,12 @@ int Model::OpenPage() const {
 }
 
 void Model::SetPages(const std::vector<int>& order) {
-    if (contextualIsland || order.empty()) return; // the consolidated navigation is intentionally fixed
+    if(contextualIsland){
+        auto next=cove::primary_nav::Normalize(order,DefaultPages());
+        if(next!=pages&&sys::TrySaveText(L"CovePrimaryOrder",JoinList(next,kPageKeys)))pages=std::move(next);
+        return;
+    }
+    if(order.empty())return;
     pages = order;
     sys::SaveText(kPagesVal, JoinList(pages, kPageKeys));
     if (SlotOf(defaultPage) < 0) SetPref(defaultPage, L"DefaultPage", SlotOf(kPgHome) >= 0 ? (int)kPgHome : pages.front()); // the page it opened on is gone: added back later, it's a page like any other
@@ -1250,17 +1299,17 @@ int Model::HomeGlyph(int id) const {
 }
 
 const wchar_t* Model::PageName(int id) {
-    static const wchar_t* const kNames[kPageIds] = {L"Now", L"Media", L"System", L"Network", L"Timers", L"Shelf", L"Widgets", L"Games", L"Capture", L"Today", L"Controls", L"System actions", L"Scenes", L"Search", L"Dashboard"};
+    static const wchar_t* const kNames[kPageIds] = {L"Now", L"Media", L"System", L"Network", L"Timers", L"Shelf", L"Widgets", L"Games", L"Capture", L"Today", L"Controls", L"System actions", L"Scenes", L"Search", L"Dashboard", L"Go"};
     return kNames[(std::clamp)(id, 0, kPageIds - 1)];
 }
 
 const wchar_t* Model::PageAbout(int id) {
-    static const wchar_t* const kAbout[kPageIds] = {L"Your overview at a glance", L"What's playing and its controls", L"CPU, memory and what's running", L"Speed and what's connected", L"Timers, focus, alarms and tasks", L"Files kept close at hand", L"Your board of widgets", L"What you play and for how long", L"Screenshots and screen recording", L"Calendar and tasks", L"Devices, audio and performance", L"Power and customizable quick controls", L"Workspaces and profiles", L"Run a command", L"System and session insights"};
+    static const wchar_t* const kAbout[kPageIds] = {L"Your overview at a glance", L"What's playing and its controls", L"CPU, memory and what's running", L"Speed and what's connected", L"Timers, focus, alarms and tasks", L"Files kept close at hand", L"Your board of widgets", L"What you play and for how long", L"Screenshots and screen recording", L"Calendar and tasks", L"Devices, audio and performance", L"Power and customizable quick controls", L"Workspaces and profiles", L"Run a command", L"System and session insights", L"Your website shortcuts"};
     return kAbout[(std::clamp)(id, 0, kPageIds - 1)];
 }
 
 int Model::PageGlyph(int id) {
-    static const int kGlyphs[kPageIds] = {glyph::Schedule, glyph::Music, glyph::System, glyph::Network, glyph::Timer, glyph::Shelf, glyph::Dashboard, glyph::Pad, glyph::Camera, glyph::Calendar, glyph::Tune, glyph::Tools, glyph::Sparkle, glyph::Search, glyph::Dashboard};
+    static const int kGlyphs[kPageIds] = {glyph::Schedule, glyph::Music, glyph::System, glyph::Network, glyph::Timer, glyph::Shelf, glyph::Dashboard, glyph::Pad, glyph::Camera, glyph::Calendar, glyph::Tune, glyph::Tools, glyph::Sparkle, glyph::Search, glyph::Dashboard, glyph::OpenNew};
     return kGlyphs[(std::clamp)(id, 0, kPageIds - 1)];
 }
 
@@ -1644,7 +1693,46 @@ bool Model::DismissAlarm() {
     return true;
 }
 
+bool Model::SaveLaunchLinks(std::vector<cove::launch::Link> links,int select) {
+    // Do not display a move that could silently disappear after restart.
+    launchSaveFailed=!sys::TrySaveText(L"CoveLaunchLinks",cove::launch::Encode(links));
+    if(launchSaveFailed)return false;
+    launchLinks=std::move(links);
+    launchSelected=std::clamp(select,0,(std::max)(0,static_cast<int>(launchLinks.size())-1));
+    launchReveal=true;
+    return true;
+}
+bool Model::MoveLaunchSelection(int delta) {
+    if(!launchManaging||launchEditing||launchDrag.Pending()||(delta!=-1&&delta!=1))return false;
+    const int count=static_cast<int>(launchLinks.size()),from=launchSelected;
+    if(from<0||from>=count)return false;
+    const int to=from+delta;
+    if(to<0||to>=count)return false;
+    auto links=launchLinks;
+    cove::launch::Reorder(links,from,to);
+    return SaveLaunchLinks(std::move(links),to);
+}
+void Model::CancelLaunchEdit() {
+    launchDrag.Reset();
+    launchIconPickRequested=launchIconError=false;++launchEditSession;
+    launchEditing=false; launchEditIndex=-1; launchDraft={};launchSaveFailed=false;
+    if(field==kFieldLinkName||field==kFieldLinkUrl){field=kFieldNone;fieldEdit.clear();}
+}
+bool Model::CommitLaunchEdit() {
+    if(field==kFieldLinkName)launchDraft.name=fieldEdit;
+    if(field==kFieldLinkUrl)launchDraft.url=fieldEdit;
+    if(!cove::launch::ValidName(launchDraft.name)||!cove::launch::ValidUrl(launchDraft.url))return false;
+    auto links=launchLinks;
+    const int at=launchEditIndex<0?static_cast<int>(links.size()):launchEditIndex;
+    if(launchEditIndex<0&&links.size()<cove::launch::kMaxLinks)links.push_back(launchDraft);
+    else if(static_cast<size_t>(at)<links.size())links[static_cast<size_t>(at)]=launchDraft;
+    else return false;
+    if(!SaveLaunchLinks(std::move(links),at))return false;
+    CancelLaunchEdit();return true;
+}
 void Model::CommitField() {
+    if(field==kFieldLinkName){launchDraft.name=fieldEdit;field=kFieldLinkUrl;fieldEdit=launchDraft.url;return;}
+    if(field==kFieldLinkUrl){CommitLaunchEdit();return;}
     if (field == kFieldQuickTimer || field == kFieldQuickFocus || field == kFieldFocusBreak) {
         const int cap = field == kFieldQuickTimer ? 1440 : field == kFieldQuickFocus ? 180 : 60;
         int seconds = duration::Parse(fieldEdit);

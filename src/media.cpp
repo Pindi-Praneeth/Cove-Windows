@@ -158,7 +158,7 @@ bool SameTrack(const Track& a, const Track& b) { // true = nothing worth repaint
     if (a.app != b.app || a.title != b.title || a.artist != b.artist || a.album != b.album || a.music != b.music || a.strictLyrics != b.strictLyrics) return false;
     if (a.recordingId != b.recordingId || a.status != b.status || a.playing != b.playing || a.canPrev != b.canPrev || a.canNext != b.canNext || a.canSeek != b.canSeek || a.seekAdvertised!=b.seekAdvertised ||
         a.canShuf != b.canShuf || a.canRep != b.canRep || a.shuffle != b.shuffle ||
-        a.repeat != b.repeat || a.rate != b.rate || a.duration != b.duration ||
+        a.repeat != b.repeat || a.rate != b.rate || a.duration != b.duration || a.timelineStart != b.timelineStart ||
         a.coverId != b.coverId) // id compare, not bytes
         return false;
     const int64_t predicted = ElapsedAt(a, b.stamp); // where a should be at b's time
@@ -203,6 +203,7 @@ struct MediaSt {
     media_policy::NavigationRecovery navigationRecovery; // guarded by mu
     std::wstring navigationSource; // selected transport only, never reused across sources
     std::atomic<bool> artUnsure{false}; // the art read with a new song was the last song's: spotify names the song before it swaps the picture, so look again
+    media_policy::TimelineLead timelineLead; // bounded evidence for out-of-order provider events, under mu
     uint64_t staleTlSig=0; // rejected previous-recording report until a newer timeline arrives
     uint64_t tlSig = 0; // the app's last timeline report, to tell a fresh one from a re-read of the old (guarded by mu)
     uint64_t seq = 0, recordingSeq = 0, sessionSeq=0; // under mu
@@ -443,7 +444,9 @@ uint64_t ReadTl(Track& t, const MC::GlobalSystemMediaTransportControlsSessionTim
     if (!tl) return 0;
     const int64_t start = tl.StartTime().count();
     const int64_t end = tl.EndTime().count();
-    t.duration = std::max<int64_t>(0, end - start); // normalise to start = 0
+    if(end<=start)return 0; // an empty report is not a new timeline signature
+    t.timelineStart=start;
+    t.duration = end - start; // normalise to start = 0
     t.position = std::max<int64_t>(0, tl.Position().count() - start);
     if (t.duration > 0) t.position = std::min(t.position, t.duration);
     const WF::DateTime last = tl.LastUpdatedTime(); // when the app reported position
@@ -452,7 +455,9 @@ uint64_t ReadTl(Track& t, const MC::GlobalSystemMediaTransportControlsSessionTim
         const uint64_t ageMs = static_cast<uint64_t>(age / kMsTicks);
         t.stamp = ageMs < nowMs ? nowMs - ageMs : 1; // backdate stamp so extrapolation catches up
     }
-    return (uint64_t)tl.Position().count() * 1000003u ^ (uint64_t)last.time_since_epoch().count() ^ (uint64_t)end;
+    const auto sig=(uint64_t)tl.Position().count()*1000003u ^ (uint64_t)last.time_since_epoch().count() ^
+        (uint64_t)end ^ ((uint64_t)start*1000033u);
+    return sig ? sig : 1; // reserve zero for absent/invalid reports
 }
 
 void PublishTimeline(const MediaP& s,const Session& sel) noexcept {
@@ -469,8 +474,9 @@ void PublishTimeline(const MediaP& s,const Session& sel) noexcept {
                generation!=s->publishedGen||generation!=s->metadataGen.load()||
                at<s->timelineAt||sig==s->tlSig||sig==s->staleTlSig)return;
             if(s->track.status==Playback::Stopped||s->track.status==Playback::Unavailable)return;
+            s->timelineLead.Observe(sig,s->tlSig,at,t.duration,t.position,s->track.duration,ElapsedAt(s->track,at));
             s->tlSig=sig;s->staleTlSig=0;s->timelineAt=at;
-            s->track.position=t.position;s->track.duration=t.duration;s->track.stamp=t.stamp;
+            s->track.position=t.position;s->track.duration=t.duration;s->track.stamp=t.stamp;s->track.timelineStart=t.timelineStart;
             s->track.canSeek=media_policy::SeekAvailable(s->track.seekAdvertised,t.duration)&&s->track.status!=Playback::Changing;
             post=true;
         }
@@ -843,6 +849,7 @@ WF::IAsyncAction Refresh(MediaP s) { // pull full state, publish if changed
             if (s->has && selId == s->selId && old.duration > 0 && t.SameRecording(old)) {
                 t.position = ElapsedAt(old, nowMs);
                 t.duration = old.duration;
+                t.timelineStart = old.timelineStart;
                 t.stamp = nowMs;
             }
         }
@@ -895,15 +902,32 @@ WF::IAsyncAction Refresh(MediaP s) { // pull full state, publish if changed
         }
         s->publishedGen=generation;
         s->publishedPropertiesGen=propertiesGeneration;
-        if(!same&&!moved&&tlSig&&tlSig==s->tlSig)s->staleTlSig=tlSig;
-        else if(moved||(tlSig&&tlSig!=s->staleTlSig))s->staleTlSig=0;
-        if(tlSig&&tlSig==s->staleTlSig){t.position=0;t.duration=0;t.stamp=0;t.canSeek=false;}
+        const bool sameSession=has&&s->has&&!moved&&selId==s->selId;
+        const uint64_t handoffAt=GetTickCount64();
+        if(sameSession&&!same&&!tlSig&&s->timelineLead.Matches(s->tlSig,handoffAt)){
+            // Some providers blank the raw timeline immediately after the
+            // valid event. The bounded candidate is still the verified report.
+            tlSig=s->tlSig;
+            t.position=ElapsedAt(s->track,handoffAt);t.duration=s->track.duration;
+            t.timelineStart=s->track.timelineStart;t.stamp=handoffAt;
+        }
+        const bool led=sameSession&&!same&&s->timelineLead.Matches(tlSig,handoffAt);
+        if(sameSession&&!same&&!tlSig&&s->tlSig)s->staleTlSig=s->tlSig; // don't forget the prior signature on a blank handoff
+        const bool rejected=media_policy::RejectTimeline(tlSig,s->tlSig,s->staleTlSig,sameSession,same,led);
+        if(rejected){
+            s->staleTlSig=tlSig;
+            t.position=0;t.duration=0;t.stamp=0;t.timelineStart=0;t.canSeek=false;
+        }else if(moved||(tlSig&&tlSig!=s->staleTlSig))s->staleTlSig=0;
+        if(!same)s->timelineLead.Reset(); // candidate can only serve one metadata transition
         if(same&&s->timelineAt>timelineAt){
-            t.position=s->track.position;t.duration=s->track.duration;t.stamp=s->track.stamp;
+            t.position=s->track.position;t.duration=s->track.duration;t.stamp=s->track.stamp;t.timelineStart=s->track.timelineStart;
         }else{
-            if(tlSig)s->tlSig=tlSig;
-            else if(!same)s->tlSig=0;
-            s->timelineAt=timelineAt;
+            if(tlSig&&!rejected){
+                if(same)s->timelineLead.Observe(tlSig,s->tlSig,timelineAt,t.duration,t.position,
+                    s->track.duration,ElapsedAt(s->track,timelineAt));
+                s->tlSig=tlSig;
+            }else if(!same)s->tlSig=0;
+            if(!same||(tlSig&&!rejected))s->timelineAt=timelineAt; // a blank read cannot outrank a real callback
         }
         s->publishedSession=sel;
         if(has&&s->has&&!moved&&s->session==sel&&selId==s->selId&&s->playbackAt>playbackAt){
@@ -1024,12 +1048,19 @@ winrt::fire_and_forget StartMedia(MediaP s) {
 
 WF::IAsyncOperation<bool> SeekTicks(MediaP s, Session sel, int64_t rel, uint64_t expectedRecording=0) { // rel = ticks from track start
     uint64_t recording=0;
-    {std::lock_guard lock(s->mu);if(s->session!=sel||s->publishedSession!=sel||(!s->pin.empty()&&s->pin!=s->selId))co_return false;
-     recording=s->track.recordingId;
-     if(expectedRecording&&(!s->track.canSeek||recording!=expectedRecording))co_return false;}
-    const auto tl = sel.GetTimelineProperties();
-    const int64_t start = tl && tl.EndTime().count() > tl.StartTime().count() ? tl.StartTime().count() : 0; // blanked timeline starts at 0
-    const bool ok = co_await sel.TryChangePlaybackPositionAsync(start + rel); // absolute, so add start back
+    int64_t target=0;
+    {
+        std::lock_guard lock(s->mu);
+        if(s->closed.load()||!s->has||s->session!=sel||s->publishedSession!=sel||(!s->pin.empty()&&s->pin!=s->selId)||
+           !s->track.canSeek||s->track.duration<=0||s->metadataGen.load()!=s->publishedGen)co_return false;
+        recording=s->track.recordingId;
+        if(expectedRecording&&recording!=expectedRecording)co_return false;
+        rel=std::clamp<int64_t>(rel,0,s->track.duration);
+        // The command uses the same verified timeline that drew this control.
+        // A blank/previous raw report must not silently reset its offset.
+        target=media_policy::SeekTarget(s->track.timelineStart,s->track.duration,rel);
+    }
+    const bool ok = co_await sel.TryChangePlaybackPositionAsync(target); // absolute provider timeline
     if (ok) {
         bool post = false;
         {

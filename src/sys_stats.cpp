@@ -97,7 +97,7 @@ struct StatSrc::Impl {
         return std::clamp(cpu, 0.0, 1.0);
     }
 
-    double lastGpu = 0;
+    double lastGpu = -1;
     int gpuTick = 0, gpuReads = 0;
     void CloseGpu() { // the query and everything windows built for it go; a gauge that comes back opens it afresh
         if (gpuState.load() == kGpuPending) return; // still opening on its thread
@@ -116,7 +116,7 @@ struct StatSrc::Impl {
         int every = gpuEvery.load();
         if (every <= 0) { // no gauge shows it: nothing read, nothing held
             if (gpuState.load() == kGpuReady || gpuState.load() == kGpuFailed) CloseGpu();
-            return lastGpu = 0;
+            return lastGpu = -1;
         }
         if (gpuState.load() == kGpuReady && ++gpuTick % every != 0) return lastGpu; // a dashboard's gauge: a look every few seconds is plenty
         if (gpuState.load() == kGpuReady && ++gpuReads > kGpuRecycle) CloseGpu(); // its memory grows with time: start over now and then
@@ -129,7 +129,7 @@ struct StatSrc::Impl {
         if (state == kGpuIdle || state == kGpuPending) return lastGpu; // still opening: the last reading holds, so a reopen never drops the gauge to 0
         if (state == kGpuFailed) return -1;  // -1 tells ui gpu is unavailable
         PDH_STATUS st = PdhCollectQueryData(query);
-        if (st != ERROR_SUCCESS) return 0;
+        if (st != ERROR_SUCCESS) return -1;
         for (int attempt = 0; attempt < 3; ++attempt) {  // instance count can grow between calls
             DWORD bytes = static_cast<DWORD>(gpuBuf.size());  // in: capacity, out: required size
             DWORD count = 0;
@@ -140,7 +140,7 @@ struct StatSrc::Impl {
                 gpuBuf.resize(static_cast<size_t>(bytes) + 4096);  // grow with slack and retry
                 continue;
             }
-            if (st != ERROR_SUCCESS) return 0;
+            if (st != ERROR_SUCCESS) return -1;
             double sum = 0;
             for (DWORD i = 0; i < count; ++i) {  // sum per-process 3d engine usage
                 if (items[i].FmtValue.CStatus == PDH_CSTATUS_VALID_DATA ||  // skip stale/dead instances
@@ -150,7 +150,7 @@ struct StatSrc::Impl {
             }
             return std::clamp(sum / 100.0, 0.0, 1.0);  // percent to 0..1
         }
-        return 0;  // buffer kept racing, give up this tick
+        return -1;  // buffer kept racing, give up this tick
     }
 
     void ReadMem(Stats& s) const {

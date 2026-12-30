@@ -42,6 +42,17 @@ inline bool ReservedOrigin(std::wstring_view s, std::initializer_list<std::wstri
     const auto low=LowerOrigin(s);
     return std::find(reserved.begin(),reserved.end(),std::wstring_view(low))!=reserved.end();
 }
+// Accept only the exact aliases shared by Shelf and saved HTTPS shortcuts.
+inline ContentSite SiteForHost(std::wstring_view host) {
+    if(ReservedOrigin(host,{L"x.com",L"www.x.com",L"twitter.com",L"www.twitter.com",L"mobile.twitter.com",L"m.twitter.com"}))return ContentSite::X;
+    if(ReservedOrigin(host,{L"youtube.com",L"www.youtube.com",L"m.youtube.com",L"music.youtube.com",L"youtu.be",L"www.youtu.be"}))return ContentSite::YouTube;
+    if(ReservedOrigin(host,{L"github.com",L"www.github.com",L"gist.github.com"}))return ContentSite::GitHub;
+    if(ReservedOrigin(host,{L"facebook.com",L"www.facebook.com",L"m.facebook.com",L"fb.com",L"www.fb.com",L"fb.watch"}))return ContentSite::Facebook;
+    if(ReservedOrigin(host,{L"instagram.com",L"www.instagram.com"}))return ContentSite::Instagram;
+    if(ReservedOrigin(host,{L"reddit.com",L"www.reddit.com",L"old.reddit.com",L"redd.it"}))return ContentSite::Reddit;
+    if(ReservedOrigin(host,{L"linkedin.com",L"www.linkedin.com",L"lnkd.in"}))return ContentSite::LinkedIn;
+    return ContentSite::Generic;
+}
 inline AddressOrigin ReadAddressOrigin(std::wstring_view raw){
     AddressOrigin out;
     if(raw.size()>kOriginUrlMax)return out;
@@ -59,7 +70,7 @@ inline AddressOrigin ReadAddressOrigin(std::wstring_view raw){
     // Exact known aliases only; no suffix/prefix wildcard, no dot tricks,
     // userinfo, explicit port, IP, encoded host, Unicode lookalike.
     if(!OriginHost(host))return out;
-    out.host=host;
+    out.host=host;out.site=SiteForHost(host);
     const auto q=raw.find_first_of(L"?#",end);
     const auto path=raw.substr(end,(q==std::wstring_view::npos?raw.size():q)-end);
     std::vector<std::wstring_view> seg;
@@ -73,8 +84,8 @@ inline AddressOrigin ReadAddressOrigin(std::wstring_view raw){
     bool ambiguous=false;
     for(auto part:seg)if(part==L"."||part==L".."||part.find(L'%')!=std::wstring_view::npos){ambiguous=true;break;}
     if(ambiguous)seg.clear();
-    if(ReservedOrigin(host,{L"x.com",L"www.x.com",L"twitter.com",L"www.twitter.com",L"mobile.twitter.com",L"m.twitter.com"})){
-        out.site=ContentSite::X;out.type=L"X link";out.title=L"X / Twitter";
+    if(out.site==ContentSite::X){
+        out.type=L"X link";out.title=L"X / Twitter";
         if(seg.empty())return out;
         bool username=OriginName(seg[0],15,false,false)&&!ReservedOrigin(seg[0],{L"i",L"home",L"explore",L"search",L"notifications",L"messages",L"settings",L"login",L"signup",L"compose",L"intent",L"share",L"hashtag",L"tos",L"privacy",L"about",L"download"});
         if(seg.size()>=3&&seg[1]==L"status"&&OriginNumber(seg[2])){
@@ -83,8 +94,8 @@ inline AddressOrigin ReadAddressOrigin(std::wstring_view raw){
         if(seg.size()==1&&username){out.type=L"Profile link";out.title=L"@"+std::wstring(seg[0]);}
         return out;
     }
-    if(ReservedOrigin(host,{L"youtube.com",L"www.youtube.com",L"m.youtube.com",L"music.youtube.com",L"youtu.be",L"www.youtu.be"})){
-        out.site=ContentSite::YouTube;out.type=L"YouTube link";out.title=L"YouTube";
+    if(out.site==ContentSite::YouTube){
+        out.type=L"YouTube link";out.title=L"YouTube";
         if(host==L"youtu.be"||host==L"www.youtu.be"){
             if(seg.size()==1&&OriginName(seg[0],16,true,false))out.type=L"Video link",out.title=L"YouTube video";
         }else if(!seg.empty()){
@@ -96,8 +107,8 @@ inline AddressOrigin ReadAddressOrigin(std::wstring_view raw){
         }
         return out;
     }
-    if(ReservedOrigin(host,{L"github.com",L"www.github.com",L"gist.github.com"})){
-        out.site=ContentSite::GitHub;out.type=L"GitHub link";out.title=L"GitHub";
+    if(out.site==ContentSite::GitHub){
+        out.type=L"GitHub link";out.title=L"GitHub";
         if(host==L"gist.github.com"){out.type=L"Gist link";out.title=L"GitHub Gist";return out;}
         if(seg.size()<2||!OriginName(seg[0],39,true,false)||!OriginName(seg[1],100,true,true)||
            ReservedOrigin(seg[0],{L"settings",L"login",L"search",L"marketplace",L"explore",L"topics",L"orgs",L"users",L"notifications",L"features",L"about",L"account",L"security",L"apps",L"new",L"collections",L"events",L"sponsors",L"codespaces",L"copilot",L"pricing",L"site"}))return out;
@@ -114,14 +125,14 @@ inline AddressOrigin ReadAddressOrigin(std::wstring_view raw){
     }
     // Exact public website aliases only. A copied address identifies its
     // destination, never proves where the user originally copied it.
-    if(ReservedOrigin(host,{L"facebook.com",L"www.facebook.com",L"m.facebook.com",L"fb.com",L"www.fb.com",L"fb.watch"})){
-        out.site=ContentSite::Facebook;out.type=L"Facebook link";out.title=L"Facebook";
-    }else if(ReservedOrigin(host,{L"instagram.com",L"www.instagram.com"})){
-        out.site=ContentSite::Instagram;out.type=L"Instagram link";out.title=L"Instagram";
-    }else if(ReservedOrigin(host,{L"reddit.com",L"www.reddit.com",L"old.reddit.com",L"redd.it"})){
-        out.site=ContentSite::Reddit;out.type=L"Reddit link";out.title=L"Reddit";
-    }else if(ReservedOrigin(host,{L"linkedin.com",L"www.linkedin.com",L"lnkd.in"})){
-        out.site=ContentSite::LinkedIn;out.type=L"LinkedIn link";out.title=L"LinkedIn";
+    if(out.site==ContentSite::Facebook){
+        out.type=L"Facebook link";out.title=L"Facebook";
+    }else if(out.site==ContentSite::Instagram){
+        out.type=L"Instagram link";out.title=L"Instagram";
+    }else if(out.site==ContentSite::Reddit){
+        out.type=L"Reddit link";out.title=L"Reddit";
+    }else if(out.site==ContentSite::LinkedIn){
+        out.type=L"LinkedIn link";out.title=L"LinkedIn";
     }
     return out;
 }

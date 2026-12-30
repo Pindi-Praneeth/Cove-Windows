@@ -15,6 +15,7 @@
 #include "sys_clips.h"
 #include "sys_keys.h"
 #include "sys_rec.h"
+#include "snip_action_layout.h"
 
 using namespace sheet;
 
@@ -22,7 +23,7 @@ namespace {
 
 constexpr float kLine = 30, kGap = 14, kSideW = 330, kTwoCols = 760;
 constexpr float kNoticeW = 560, kNoticeH = 300, kMarkR = 18, kBtnH = 34, kNoticeBtnW = 170;
-constexpr float kActH = 96, kActR = 20, kTileFoot = 34; // the tiles' bottom strip holds their small buttons
+constexpr float kActR = 16;
 constexpr float kRecentH = 150, kThumbW = 156, kThumbH = 96, kThumbGap = 10;
 constexpr float kSegH = 26, kSegW = 230, kChipW = 150, kChipH = 26;
 constexpr size_t kRecentMax = 12, kArtCap = 32, kAppNameMax = 34;
@@ -221,36 +222,49 @@ void Actions(PageCtx& p, const D2D1_RECT_F& r) {
     const Theme& t = p.shell;
     Model& m = p.m;
     if (m.recorder) return Recording(p, r);
-    float half = (Width(r) - kGap) / 2;
-    auto tile = [&](const char* id, D2D1_RECT_F b, const wchar_t* title, const std::wstring& sub, bool rec) {
-        Ui::Hit h = ui.Button(Ui::Id(id), Rect(b.left, b.top, Width(b), Height(b) - kTileFoot)); // the strip along the bottom is its own buttons'
-        float hv = ui.Smooth(Ui::Id(id, 1), h.hover ? 1.0f : 0, 16);
-        c.Fill(b, kActR, CardFill(t).Mix(t.accent, 0.1f * hv));
-        c.StrokeV(b, kActR, t.hairTop, t.hairBot, 1);
-        D2D1_POINT_2F o = {b.left + 38, (b.top + b.bottom) / 2};
-        c.Dot(o, 20, rec ? Color{0.95f, 0.25f, 0.28f, 0.16f + 0.1f * hv} : t.accent.Alpha(0.16f + 0.1f * hv));
-        if (rec) c.Dot(o, 8, Color{0.95f, 0.25f, 0.28f, 1});
-        else c.Icon(glyph::Camera, o, 22, t.accentHi);
-        c.Text(title, Rect(o.x + 32, b.top + 22, Width(b) - 80, 20), Weight::Semi, 14.5f, t.text);
-        c.Text(sub, Rect(o.x + 32, b.top + 44, Width(b) - 80, 16), Weight::Regular, 11.5f, t.textDim);
-        ui.Name(title);
-        return h.clicked;
-    };
-    D2D1_RECT_F shot = Rect(r.left, r.top, half, kActH), rec = Rect(r.left + half + kGap, r.top, half, kActH);
-    std::wstring when = m.capDelay ? L"in " + std::to_wstring(m.capDelay) + L" s" : L"now";
-    if (tile("cp.shot", shot, L"Screenshot", sys::keys::Name(m.capKeyShot) + L"  ·  " + when, false)) m.capAsk = Model::kCapShot;
-    if (tile("cp.rec", rec, L"Record", sys::keys::Name(m.capKeyRec), true)) m.capAsk = Model::kCapRecord;
-    float x = shot.left + 70, y = shot.bottom - 26; // the delay, under the screenshot's words
-    for (int i = 0; i < 4; ++i) {
-        std::wstring label = kDelays[i] ? std::to_wstring(kDelays[i]) + L" s" : L"Now";
-        float cw = c.Measure(label, Weight::Medium, 10.5f) + 16;
-        Ui::Hit h = ui.Button(Ui::Id("cp.delay", i), Rect(x, y, cw, 18));
-        bool on = m.capDelay == kDelays[i];
-        c.Fill(Rect(x, y, cw, 18), 9, on ? t.accent : h.hover ? t.track : t.track.Alpha(0.5f));
-        c.Text(label, Rect(x, y, cw, 18), Weight::Medium, 10.5f, on ? t.onAccent : t.textDim, Align::Center);
-        if (h.clicked) m.SetPref(m.capDelay, L"CapDelay", kDelays[i]);
-        x += cw + 5;
+    const auto l=cove::snip::Plan(Width(r));
+    auto rect=[&](const cove::snip::Box& b){return Rect(r.left+b.x,r.top+b.y,b.w,b.h);};
+    c.Fill(r,kActR,CardFill(t));
+    c.StrokeV(r,kActR,t.hairTop,t.hairBot,1);
+    c.Text(L"Screenshot",rect(l.title),Weight::Semi,14,t.text);
+    const auto key=sys::keys::Name(m.capKeyShot);
+    c.Text(key,rect(l.shortcut),Weight::Regular,11.5f,t.textDim,Width(r)<340?Align::Left:Align::Right);
+    const auto folder=rect(l.folder);
+    if(w::IconBtn(ui,t,Ui::Id("cp.shot.folder"),{(folder.left+folder.right)/2,(folder.top+folder.bottom)/2},26,glyph::Folder,17)){
+        const auto dir=Model::ShotFolder();
+        if(!dir.empty())ShellExecuteW(nullptr,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
     }
+    ui.Name(L"Open screenshots folder");
+    auto shoot=[&](const char* id,const cove::snip::Box& box,int icon,const wchar_t* title,Model::CapAsk ask){
+        const auto b=rect(box);
+        const auto hit=ui.Button(Ui::Id(id),b);
+        c.Fill(b,10,t.cardHi.Mix(t.accent,hit.hover?.15f:.04f));
+        c.Stroke(b,10,hit.hover?t.accent:t.hairTop,1);
+        const float tw=c.Measure(title,Weight::Semi,13),x=(b.left+b.right-tw-25)/2;
+        const float cy=(b.top+b.bottom)/2;
+        if(ask==Model::kCapShot){
+            const float left=x+1,right=x+15,top=cy-6,bottom=cy+6,k=4;
+            const auto ink=t.accentHi;
+            c.Line({left,top+k},{left,top},ink,1.4f,false);c.Line({left,top},{left+k,top},ink,1.4f,false);
+            c.Line({right-k,top},{right,top},ink,1.4f,false);c.Line({right,top},{right,top+k},ink,1.4f,false);
+            c.Line({right,bottom-k},{right,bottom},ink,1.4f,false);c.Line({right,bottom},{right-k,bottom},ink,1.4f,false);
+            c.Line({left+k,bottom},{left,bottom},ink,1.4f,false);c.Line({left,bottom},{left,bottom-k},ink,1.4f,false);
+        }else c.Icon(icon,{x+8,cy},17,t.accentHi);
+        c.Text(title,Rect(x+23,b.top,(std::max)(0.f,b.right-x-25),Height(b)),Weight::Semi,13,t.text);
+        ui.Name(title);
+        if(hit.clicked)m.capAsk=ask;
+    };
+    shoot("cp.shot",l.area,glyph::Snip,L"Area",Model::kCapShot);
+    shoot("cp.screen",l.screen,glyph::Pc,L"Screen",Model::kCapScreen);
+    for(size_t i=0;i<l.delays.size();++i){
+        const auto b=rect(l.delays[i]);
+        const auto label=std::to_wstring(kDelays[i])+L"s";
+        const bool active=m.capDelay==kDelays[i];
+        if(w::Chip(ui,t,Ui::Id("cp.delay",static_cast<int>(i)),b,label,active))m.SetPref(m.capDelay,L"CapDelay",kDelays[i]);
+        ui.Name(kDelays[i]?L"Screenshot delay: "+std::to_wstring(kDelays[i])+L" seconds":L"Screenshot delay: none");
+    }
+    if(Act(ui,t,Ui::Id("cp.rec"),rect(l.record),L"Record",false,false,true))m.capAsk=Model::kCapRecord;
+    ui.Name(L"Record screen",sys::keys::Name(m.capKeyRec));
 }
 
 void Open(PageCtx& p, const Item& it) {
@@ -471,6 +485,8 @@ void Column(PageCtx& p, const D2D1_RECT_F& view, float& scroll, float& height, c
 
 }
 
+void DrawCaptureActions(PageCtx& p,const D2D1_RECT_F& r) { Actions(p,r); }
+
 void ForgetCaptureArt() { art.Forget(); }
 
 void DrawCapture(PageCtx& p) {
@@ -482,8 +498,9 @@ void DrawCapture(PageCtx& p) {
     p.ui.Block(!menuPath.empty()); // a menu up: nothing under it takes its presses
     auto main = [&](D2D1_RECT_F r) {
         float y = r.top;
-        Actions(p, Rect(r.left, y, Width(r), kActH));
-        y += kActH + kGap + 4;
+        const float actionsH=cove::snip::Plan(Width(r)).height;
+        DrawCaptureActions(p, Rect(r.left, y, Width(r), actionsH));
+        y += actionsH + kGap + 4;
         y += Recent(p, Rect(r.left, y, Width(r), kRecentH), true, showVideos) + kGap;
         y += Sound(p, Rect(r.left, y, Width(r), 0), true) + kGap;
         if (!two) y += Settings(p, Rect(r.left, y, Width(r), 0), true);

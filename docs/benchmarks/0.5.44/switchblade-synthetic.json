@@ -1,0 +1,21 @@
+{
+  "schema": "switchblade.bench.v1",
+  "version": "0.1.15",
+  "channel": "stable",
+  "platform": "windows",
+  "metrics": {
+    "summon_p50_us": 110,
+    "root_14q_sum_us": 3744,
+    "root_empty_us": 1,
+    "root_run_us": 139,
+    "root_safr_us": 440,
+    "root_smac_us": 423,
+    "calc_ns": 700,
+    "convert_ns": 580,
+    "emoji_ns": 5867,
+    "root_encode_ns": 5509,
+    "arrow_step_ns": 5067,
+    "hl_encode_ns": 9752,
+    "present_100x_us": 536
+  }
+}

@@ -6,6 +6,7 @@
 #include <dcomp.h>
 #include <dxgi1_3.h>
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <string>
@@ -289,6 +290,8 @@ private:
     void QuickAction(int hit);
     void ShapeRegion(const Pose& p);
     POINT lastRegion[68]{};
+    std::array<float,10> lastRegionPose{}; // exact compact geometry; sentinel still invalidates editor/hide changes
+    bool lastRegionPoseValid=false;
     struct HostGlass;
     HostGlass* hostGlass = nullptr;
     bool hostGlassWanted = false, hostGlassRejected = false; // failed WUC surface interop falls back once

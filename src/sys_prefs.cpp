@@ -67,8 +67,11 @@ std::wstring ReadText(const wchar_t* name) {
 }
 
 void SaveText(const wchar_t* name, const std::wstring& value) {
-    if (verification::Active()) return;
-    RegSetKeyValueW(HKEY_CURRENT_USER, kRegKey, name, REG_SZ, value.c_str(), (DWORD)((value.size() + 1) * sizeof(wchar_t)));
+    TrySaveText(name,value);
+}
+bool TrySaveText(const wchar_t* name, const std::wstring& value) {
+    if (verification::Active()) return true;
+    return RegSetKeyValueW(HKEY_CURRENT_USER, kRegKey, name, REG_SZ, value.c_str(), (DWORD)((value.size() + 1) * sizeof(wchar_t)))==ERROR_SUCCESS;
 }
 
 }

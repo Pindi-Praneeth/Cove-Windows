@@ -20,7 +20,9 @@
   <a href="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml"><img alt="Windows CI status" src="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml/badge.svg?branch=main"></a>
 </p>
 
-> **0.5.31 RC is available.** [Download the Windows preview](https://github.com/Pindi-Praneeth/Cove-Windows/releases/tag/v0.5.31-rc) · unsigned x64 build, optional per-user installer, matching source and verified checksums.
+> **0.5.44** · [Windows releases](https://github.com/Pindi-Praneeth/Cove-Windows/releases) · unsigned x64, optional per-user installer, corresponding source and checksums.
+
+[What changed](CHANGELOG-0.5.44.md) · [Measured search and idle benchmarks](docs/benchmarks/0.5.44/REPORT.md). Warm application results reached 0.45 ms median in the production worker benchmark on one laptop; file results and full UI presentation are separate measurements.
 
 <p align="center">
   <img src="docs/screenshots/02-focus-over-editor.png" alt="Cove's focus timer and quick actions over a sample VS Code workspace" width="100%">
@@ -90,7 +92,7 @@ Keep Cove visible as a small island, open it when you need more, or use independ
 | [0.5.31 RC validation and performance reports](https://github.com/Pindi-Praneeth/Cove-Windows/releases/tag/v0.5.31-rc) | Exact release evidence and limitations; [0.5.30 RC baseline](docs/release-verification.md) |
 | [Candidate changelog](CHANGELOG-0.5.31.md) | Versioned changes for this candidate |
 
-Cove is built for **Windows 11 x64**. A release candidate is unsigned until explicitly documented otherwise. Download from the official repository, verify the published SHA-256 checksum and keep your previous version for rollback. Do not disable Windows security features.
+Cove is built for **Windows 11 x64**. This release is unsigned. Download from the official repository, verify the published SHA-256 checksum and keep your previous version for rollback. Do not disable Windows security features.
 
 1. Exit any previous Cove instance using its tray menu.
 2. Extract the matching portable package to a **new writable folder**.

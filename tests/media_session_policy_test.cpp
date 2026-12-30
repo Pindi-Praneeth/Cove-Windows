@@ -54,6 +54,9 @@ int main(){
     assert(!VerifiedArtworkRecording(true,true,true,false,2530000000LL,2530000000LL));
     assert(!VerifiedArtworkRecording(true,false,true,true,2530000000LL,2530000000LL));
     assert(!SeekAvailable(true,0)&&SeekAvailable(true,2530000000LL)&&!SeekAvailable(false,2530000000LL));
+    assert(SeekTarget(500000000LL,1800000000LL,900000000LL)==1400000000LL);
+    assert(SeekTarget(500000000LL,1800000000LL,-1)==500000000LL);
+    assert(SeekTarget(500000000LL,1800000000LL,2000000000LL)==2300000000LL);
     assert(AcceptArtwork(true,true,false,true)); // return and provider reports same verified bytes
     assert(!AcceptArtwork(true,true,false,false)); // stale thumbnail on different recording
     assert(AcceptArtwork(true,true,true,false)); // same album can supply same cover, provider confirmed
@@ -89,6 +92,29 @@ int main(){
     assert(!gap.Observe(true,true,false,true,3900)); // complete new metadata
     assert(gap.Observe(true,true,true,true,4000)); // new bounded gap
     assert(!gap.Observe(false,true,true,true,4001));
+    // Fake callback and metadata worker orders; timeline-first previously
+    // rejected the same signature forever until a play/pause event.
+    TimelineLead lead;
+    lead.Observe(202,101,1000,1800000000LL,2000000LL,2400000000LL,900000000LL);
+    assert(lead.Matches(202,1010));
+    assert(!RejectTimeline(202,202,0,true,false,lead.Matches(202,1010)));
+    assert(RejectTimeline(202,202,0,true,false,false)); // old behavior
+    lead.Observe(202,202,1200,1800000000LL,2000000LL,1800000000LL,2000000LL);
+    assert(lead.Matches(202,1300)); // repeated reports don't rearm or erase the lead
+    assert(!lead.Matches(202,3500)); // stale after bounded window
+    assert(RejectTimeline(202,202,0,true,false,lead.Matches(202,3500)));
+    lead.Reset();
+    assert(!lead.Matches(202,1300));
+    // A fresh ordinary mid-track progress report isn't a transition.
+    lead.Observe(303,202,2000,1800000000LL,610000000LL,1800000000LL,600000000LL);
+    assert(!lead.Matches(303,2100));
+    // Equal duration tracks can still hand off with a clear rewind near start.
+    lead.Observe(404,303,2300,1800000000LL,10000000LL,1800000000LL,610000000LL);
+    assert(lead.Matches(404,2310));
+    assert(!RejectTimeline(404,303,0,true,false,false)); // metadata-first fresh report
+    assert(RejectTimeline(303,303,303,true,true,false)); // retain explicit stale guard
+    assert(!RejectTimeline(303,303,303,false,false,false)); // distinct session
+    assert(!RejectTimeline(0,303,303,true,false,false)); // blank report isn't new
     NavigationRecovery recovery;
     assert(!recovery.Needs(100,true,true,false,false)); // no navigation: no extra retry
     recovery.Arm(100);

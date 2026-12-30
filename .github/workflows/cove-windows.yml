@@ -14,10 +14,19 @@ jobs:
   build-test-package:
     runs-on: windows-2022
     timeout-minutes: 25
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content src/version.h -Raw), '(?m)^#define\s+APP_VER_STR\s+"([0-9A-Za-z.-]+)"').Groups[1].Value
+          if (!$version) { throw "Invalid version" }
+          "version=$version" >> $env:GITHUB_OUTPUT
       - name: Build, check and package
         shell: pwsh
         run: ./tests/ci.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP "cove-artifacts")
@@ -28,3 +37,36 @@ jobs:
           path: ${{ runner.temp }}/cove-artifacts/*
           if-no-files-found: error
           retention-days: 7
+
+  publish-044:
+    needs: build-test-package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build-test-package.outputs.version == '0.5.44'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Publish verified 0.5.44 once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          art="$RUNNER_TEMP/cove-release"
+          mkdir "$art"
+          gh run download "$GITHUB_RUN_ID" --name "Cove-Windows-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --dir "$art"
+          cd "$art"
+          tr -d '\r' < SHA256SUMS.txt > "$RUNNER_TEMP/cove-sums.txt"
+          sha256sum --check "$RUNNER_TEMP/cove-sums.txt"
+          test -f "Cove-0.5.44-${GITHUB_SHA:0:12}-win-x64.zip"
+          for suffix in installer source; do
+            test -f "Cove-0.5.44-${GITHUB_SHA:0:12}-win-x64-$suffix.zip"
+          done
+          for asset in BENCHMARK-REPORT.md BENCHMARK-RESULTS.json BENCHMARK-EVIDENCE.zip RELEASE-NOTES.md PERF-REPORT.json VALIDATION.txt; do test -s "$asset"; done
+          if gh release view v0.5.44 >/dev/null 2>&1; then
+            echo "Release already exists; refusing replacement."
+            exit 1
+          fi
+          gh release create v0.5.44 --target "$GITHUB_SHA" --title "Cove 0.5.44" --notes-file RELEASE-NOTES.md ./*.zip SHA256SUMS.txt PERF-REPORT.json VALIDATION.txt MOTION.csv BENCHMARK-REPORT.md BENCHMARK-RESULTS.json
+          gh release view v0.5.44

@@ -213,6 +213,7 @@ private:
     bool smallCopy = false; // what is being made is a small copy, not the edit: the message says which
     bool naming = false;
     std::wstring nameEdit;
+    cove::FindEdit nameCursor;
     std::wstring said;
     ULONGLONG saidAt = 0;
     const wchar_t* tipNow = nullptr; // what the control under the mouse does, this frame

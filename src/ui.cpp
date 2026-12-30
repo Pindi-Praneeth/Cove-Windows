@@ -16,12 +16,14 @@ constexpr float kPi = 3.14159265f;
 
 void Ui::Begin(Canvas& c, const Input& input, float frameDt, double time, bool calm) {
     reducedMotion = calm;
+    if(calm)iconMotion.Clear();
     canvas = &c;
     in = input;
     dt = frameDt;
     now = time;
     animating = false; // widgets set these again during the frame
     ambient = false;
+    caretWakeMs=0;
     hand = false;
     claimed = false;
     c.Target()->GetTransform(&frameXf); // base transform, hit rects stored relative to it
@@ -272,7 +274,14 @@ bool Ui::Hold(uint32_t id, const D2D1_RECT_F& r, float seconds, float& progress)
     return true;
 }
 
+float Ui::IconPhase(uint32_t id,bool trigger){
+    if(trigger&&!reducedMotion&&!blocked)iconMotion.Start(id,now);
+    const float phase=iconMotion.Phase(id,now,reducedMotion);
+    if(phase>=0.f&&!blocked)Wake();
+    return blocked?-1.f:phase;
+}
 void Ui::Forget() {
+    iconMotion.Clear();
     values.clear();
     rails.clear();
     holdT.clear();
@@ -301,6 +310,54 @@ void Pop(Canvas& c, const Theme& t, const D2D1_RECT_F& r, float radius, float a)
 
 float RowHover(Ui& ui, uint32_t id, bool hover) { return ui.Smooth(id, hover ? 1.0f : 0, kRowFade); }
 
+float IconCue(Ui& ui,int glyph,uint32_t id,bool trigger){
+    // Device sheets open immediately; never enqueue an extra frame for their cue.
+    if(glyph==glyph::Wifi||glyph==glyph::WifiOff||glyph==glyph::Bluetooth||
+       glyph==glyph::BluetoothOff||glyph==glyph::Tune)
+        return trigger?ui.IconPhase(0,true):-1.f; // Network shares Wifi; Tune is the mixer.
+    return ui.IconPhase(id,trigger);
+}
+void MotionIcon(Canvas& c,int glyph,D2D1_POINT_2F at,float size,Color ink,bool filled,float phase){
+    if(phase<0.f){c.Icon(glyph,at,size,ink,filled);return;}
+    const float p=cove::icon_motion::Pulse(phase);
+    if(glyph==glyph::Shelf){c.Icon(glyph,at,size,ink,filled,p);return;}
+    if(glyph==glyph::Sparkle){
+        const auto shine=theme::Luma(ink)>.38f?Color::Rgb(0xffffff):ink.Mix(Color::Rgb(0x000000),.28f);
+        // Color and fill crossfade, with a small halo, all using the cached glyph.
+        if(p>.001f){
+            D2D1_MATRIX_3X2_F was{};c.Target()->GetTransform(&was);
+            c.Target()->SetTransform(D2D1::Matrix3x2F::Scale(1.f+.14f*p,1.f+.14f*p,at)*was);
+            c.Icon(glyph,at,size,shine.Alpha(.20f*p),true);c.Target()->SetTransform(was);
+        }
+        const auto live=ink.Mix(shine,p);
+        if(filled)c.Icon(glyph,at,size,live,true);
+        else{
+            if(p<.999f)c.Icon(glyph,at,size,live.Alpha(1.f-p),false);
+            if(p>.001f)c.Icon(glyph,at,size,live.Alpha(p),true);
+        }
+        return;
+    }
+    if(glyph==glyph::Settings||glyph==glyph::Timer||glyph==glyph::Restart||glyph==glyph::Tools){
+        D2D1_MATRIX_3X2_F was{};c.Target()->GetTransform(&was);
+        const float degrees=glyph==glyph::Settings?45.f*p:glyph==glyph::Restart?28.f*p:12.f*p;
+        c.Target()->SetTransform(D2D1::Matrix3x2F::Rotation(degrees,at)*was);
+        c.Icon(glyph,at,size,ink,filled);c.Target()->SetTransform(was);return;
+    }
+    // Transform the existing fixed-size glyph instead of minting differently
+    // sized DirectWrite formats/layouts during each animation frame.
+    float scale=1.f;
+    if(glyph==glyph::OpenNew||glyph==glyph::Rocket||glyph==glyph::Share){at.x+=1.5f*p;at.y-=1.5f*p;}
+    else if(glyph==glyph::Search){at.x+=1.2f*p;at.y-=.8f*p;scale+=.1f*p;}
+    else if(glyph==glyph::VolumeUp||glyph==glyph::VolumeDown||glyph==glyph::VolumeOff||glyph==glyph::Bright){scale+=.12f*p;}
+    else if(glyph==glyph::Bars){scale+=.12f*p;}
+    else if(glyph==glyph::Calendar||glyph==glyph::Schedule){at.y-=1.2f*p;}
+    else scale+=.08f*p;
+    if(scale!=1.f){
+        D2D1_MATRIX_3X2_F was{};c.Target()->GetTransform(&was);
+        c.Target()->SetTransform(D2D1::Matrix3x2F::Scale(scale,scale,at)*was);
+        c.Icon(glyph,at,size,ink,filled);c.Target()->SetTransform(was);
+    }else c.Icon(glyph,at,size,ink,filled);
+}
 bool IconBtn(Ui& ui, const Theme& t, uint32_t id, D2D1_POINT_2F c, float size, int glyph, float iconPx,
                 bool enabled, bool lit) {
     D2D1_RECT_F r = {c.x - size / 2, c.y - size / 2, c.x + size / 2, c.y + size / 2};
@@ -309,7 +366,7 @@ bool IconBtn(Ui& ui, const Theme& t, uint32_t id, D2D1_POINT_2F c, float size, i
     if (hover > 0.001f) ui.C().Dot(c, size / 2, t.text.Alpha(0.09f * hover));
     float press = ui.Smooth(id + 1, h.down ? 0.88f : 1.0f, 26); // id+1: separate anim slot, shrink on press
     Color ink = !enabled ? t.textLow.Alpha(0.6f) : (lit ? t.accent : t.text);
-    ui.C().Icon(glyph, c, iconPx * press, ink, lit); // lit uses filled glyph
+    MotionIcon(ui.C(),glyph,c,iconPx*press,ink,lit,IconCue(ui,glyph,id,h.clicked));
     return h.clicked;
 }
 
@@ -348,13 +405,13 @@ bool Tile(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, int glyph, 
     Color iconInk = t.text.Mix(t.accentHi, lit).Alpha(alpha);
     Color sub = t.textDim.Mix(t.accentHi, lit * 0.6f).Alpha(alpha);
     if (Width(r) < 140) { // narrow tile: stacked layout, icon above text
-        c.Icon(glyph, {body.left + 24, body.top + 24}, 21, iconInk, on);
+        MotionIcon(c,glyph,{body.left+24,body.top+24},21,iconInk,on,IconCue(ui,glyph,id,h.clicked));
         c.Text(label, Rect(body.left + 14, body.top + 41, Width(body) - 20, 16), Weight::Medium, 12.5f, ink);
         c.Text(detail, Rect(body.left + 14, body.top + 56, Width(body) - 20, 13), Weight::Light, 10.5f, sub);
         return h.clicked;
     }
     D2D1_POINT_2F ic = {body.left + 26, (body.top + body.bottom) / 2}; // wide tile: icon left, two text rows right
-    c.Icon(glyph, ic, 21, iconInk, on);
+    MotionIcon(c,glyph,ic,21,iconInk,on,IconCue(ui,glyph,id,h.clicked));
     float tx = body.left + 46, mid = (body.top + body.bottom) / 2; // label and detail stay one block, centered, however tall the tile
     c.Text(label, {tx, mid - 19, body.right - 8, mid + 1}, Weight::Medium, 13, ink);
     c.Text(detail, {tx, mid + 1, body.right - 8, mid + 19}, Weight::Light, 11.5f, sub);
@@ -384,7 +441,7 @@ bool Pill(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, int glyph, 
     float cy = (r.top + r.bottom) / 2;
     D2D1_POINT_2F ic = {r.left + h / 2, cy};
     if (iconHover > 0.001f) c.Dot(ic, h / 2, t.text.Alpha(0.08f * iconHover));
-    c.Icon(glyph, ic, 20, t.textDim.Mix(t.text, 0.4f + 0.6f * glow));
+    MotionIcon(c,glyph,ic,20,t.textDim.Mix(t.text,0.4f+0.6f*glow),false,IconCue(ui,glyph,id,iconHit.clicked||(changed&&(!ui.In().down||ui.In().pressed))));
 
     float th = 5 + 2 * glow; // track thickens on hover
     c.Fill({track.left, cy - th / 2, track.right, cy + th / 2}, th / 2, t.track);
@@ -505,7 +562,7 @@ void Spark(Canvas& c, const D2D1_RECT_F& r, const std::vector<float>& values, ui
     sparkCache.push_back(g);
 }
 
-bool Chip(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, const std::wstring& label, bool selected) {
+bool Chip(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, const std::wstring& label, bool selected, int icon) {
     Ui::Hit h = ui.Button(id, r);
     ui.Mark(Ui::Role::Toggle, selected);
     float sel = ui.Smooth(id, selected ? 1.0f : 0, 14);
@@ -515,7 +572,20 @@ bool Chip(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, const std::
     c.Fill(r, rad, t.cardHi.Mix(t.track, hover * 0.6f));
     if (sel > 0.001f) c.Fill(r, rad, t.accent.Alpha(0.22f * sel));
     c.Stroke(r, rad, t.accent.Alpha(0.55f * sel).Mix(t.hairTop, 1 - sel), 1);
-    c.Text(label, Inset(r, ControlInset(Width(r)), 0), Weight::Medium, 11.5f, t.textDim.Mix(t.text, sel), Align::Center);
+    const auto ink=t.textDim.Mix(t.text,sel);
+    const auto inner=Inset(r,ControlInset(Width(r)),0);
+    if(icon){
+        ui.Name(label);
+        constexpr float iconSize=16.f,gap=5.f;
+        const float tw=c.Measure(label,Weight::Medium,11.5f);
+        if(Width(inner)>=iconSize+gap+tw+2.f){
+            const float x=(r.left+r.right-iconSize-gap-tw)/2.f;
+            MotionIcon(c,icon,{x+iconSize/2.f,(r.top+r.bottom)/2.f},iconSize,ink,false,IconCue(ui,icon,id,h.clicked));
+            c.Text(label,Rect(x+iconSize+gap,r.top,tw+2.f,Height(r)),Weight::Medium,11.5f,ink,Align::Left);
+        }else{
+            c.Text(label,inner,Weight::Medium,11.5f,ink,Align::Center);
+        }
+    }else c.Text(label,inner,Weight::Medium,11.5f,ink,Align::Center);
     return h.clicked;
 }
 

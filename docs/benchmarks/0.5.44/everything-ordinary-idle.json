@@ -1,0 +1,27 @@
+{
+  "RequestedSeconds": 14,
+  "Before": [
+    {
+      "CPU": 120.96875,
+      "Commit": 211693568,
+      "WorkingSet": 225951744
+    },
+    {
+      "CPU": null,
+      "Commit": 3182592,
+      "WorkingSet": 11640832
+    }
+  ],
+  "After": [
+    {
+      "CPU": 121.0,
+      "Commit": 211693568,
+      "WorkingSet": 225955840
+    },
+    {
+      "CPU": null,
+      "Commit": 3182592,
+      "WorkingSet": 11640832
+    }
+  ]
+}

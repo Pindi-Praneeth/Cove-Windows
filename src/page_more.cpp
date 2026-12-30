@@ -43,13 +43,15 @@ struct Cell {
 void GaugeCell(PageCtx& p, const D2D1_RECT_F& r, const Cell& cell, int index) {
     Canvas& c = p.ui.C();
     const Theme& t = p.shell;
-    const float radius = 50;
-    D2D1_POINT_2F center = {(r.left + r.right) / 2, r.top + 96}; // gauge center near top of cell
+    const float radius = std::clamp(std::min(Width(r)*.40f,Height(r)*.25f),18.f,50.f);
+    const float y=std::min(96.f,Height(r)*.45f);
+    D2D1_POINT_2F center = {(r.left + r.right) / 2, r.top + y}; // gauge center near top of cell
     w::Gauge(p.ui, t, Ui::Id("sys.g", index), center, radius, 6, cell.value, true); // watched: smooth at the screen's rate
-    c.Icon(cell.glyph, {center.x, center.y - 16}, 20, t.accent); // icon sits above value inside ring
-    c.Text(cell.big, Rect(center.x - radius, center.y - 4, radius * 2, 28), Weight::Light, 22, t.text, Align::Center);
-    c.Text(cell.name, Rect(r.left + 6, r.top + 170, Width(r) - 12, 20), Weight::Medium, 14, t.text, Align::Center); // label + detail below gauge
-    c.Text(cell.detail, Rect(r.left + 6, r.top + 192, Width(r) - 12, 18), Weight::Light, 11.5f, t.textDim, Align::Center);
+    if(radius>=30.f)c.Icon(cell.glyph, {center.x, center.y - 16}, 20, t.accent); // icon sits above value inside ring
+    c.Text(cell.big, Rect(center.x - radius, center.y - (radius<30.f?12.f:4.f), radius * 2, 28), Weight::Light, radius<30.f?14.f:22.f, t.text, Align::Center);
+    const auto labelY=center.y+radius+8.f;
+    if(labelY+20.f<=r.bottom)c.Text(cell.name, Rect(r.left+3,labelY,Width(r)-6,20), Weight::Medium, 13, t.text, Align::Center);
+    if(labelY+40.f<=r.bottom)c.Text(cell.detail, Rect(r.left+3,labelY+20,Width(r)-6,18), Weight::Light, 11.f, t.textDim, Align::Center);
 }
 
 void Procs(PageCtx& p, const D2D1_RECT_F& r) {
@@ -59,7 +61,7 @@ void Procs(PageCtx& p, const D2D1_RECT_F& r) {
     c.TextSp(L"TOP PROCESSES", Rect(r.left + 18, r.top + 16, Width(r) - 36, 16), Weight::Medium, 10, t.textLow, 1.4f);
     if (w::IconBtn(p.ui, t, Ui::Id("sys.taskmgr"), {r.right - 26, r.top + 23}, 28, glyph::OpenNew, 15)) { // the whole list, in task manager
         p.wantClose = true;
-        sys::OpenUri(L"taskmgr.exe");
+        p.m.performanceAction=1;
     }
     float y = r.top + 42; // rows start under header
     const float rowH = 40;
@@ -170,7 +172,12 @@ void DrawSys(PageCtx& p) {
     const D2D1_RECT_F& a = p.area;
     const sys::Stats& s = p.m.stats;
     bool tall = Height(a) > Width(a); // sidebar: gauges on top, processes below
-    D2D1_RECT_F left = tall ? Rect(a.left, a.top, Width(a), 232) : Rect(a.left, a.top, 480, Height(a)); // fixed gauge card, procs take rest
+    const bool settings=Width(a)>=250.f&&Height(a)>=180.f;
+    const bool customManager=!p.m.performanceManager.empty();
+    const bool wrapManager=customManager&&Width(a)<448.f&&Height(a)>=220.f;
+    const float bodyTop=a.top+(settings?(wrapManager?70.f:38.f):0.f);
+    const float bodyHeight=(std::max)(0.f,a.bottom-bodyTop);
+    D2D1_RECT_F left = tall ? Rect(a.left,bodyTop,Width(a),(std::min)(232.f,bodyHeight)) : Rect(a.left,bodyTop,(std::min)(480.f,Width(a)*.63f),bodyHeight);
     w::Card(p.ui, p.shell, left);
 
     Cell cells[3]{}; // on the stack: this runs every frame the page shows
@@ -183,7 +190,36 @@ void DrawSys(PageCtx& p) {
     for (size_t i = 0; i < count; ++i)
         GaugeCell(p, Rect(left.left + 10 + cw * i, left.top + 10, cw, Height(left) - 20), cells[i], (int)i);
 
-    Procs(p, tall ? D2D1_RECT_F{a.left, left.bottom + 12, a.right, a.bottom} : D2D1_RECT_F{left.right + 12, a.top, a.right, a.bottom});
+    if(tall ? a.bottom-left.bottom>=65.f : a.right-left.right>=130.f)Procs(p, tall ? D2D1_RECT_F{a.left, left.bottom + 12, a.right, a.bottom} : D2D1_RECT_F{left.right + 12, bodyTop, a.right, a.bottom});
+    // Direct launch is the primary action. Choosing a replacement is optional.
+    if(settings){
+        std::wstring manager=customManager?p.m.performanceManager.substr(p.m.performanceManager.find_last_of(L'\\')+1):L"Task Manager";
+        if(manager.size()>4&&_wcsicmp(manager.c_str()+manager.size()-4,L".exe")==0)manager.resize(manager.size()-4);
+        if(manager.size()>22)manager=manager.substr(0,19)+L"...";
+        const float available=Width(a)-16.f;
+        const float changeW=available>=330.f?108.f:86.f;
+        const bool inlineDefault=customManager&&!wrapManager&&available>=432.f;
+        const float defaultW=inlineDefault?114.f:0.f;
+        const float openW=(std::min)(220.f,available-changeW-6.f-(inlineDefault?defaultW+6.f:0.f));
+        const auto openBox=Rect(a.left+8,a.top+2,openW,29);
+        if(sheet::Act(p.ui,p.shell,Ui::Id("sys.manager.open"),openBox,(L"Open "+manager).c_str(),true,false,true)){
+            p.wantClose=true;p.m.performanceAction=1;
+        }
+        p.ui.Name(L"Open "+manager);
+        const auto chooseBox=Rect(openBox.right+6,openBox.top,changeW,29);
+        if(sheet::Act(p.ui,p.shell,Ui::Id("sys.manager.choose"),chooseBox,L"Change app",false,false,true))
+            p.m.performanceAction=2;
+        p.ui.Name(L"Choose a different performance manager",manager);
+        // Never present an unexplained Reset button when Windows is already the default.
+        if(customManager&&(inlineDefault||wrapManager)){
+            const auto resetBox=inlineDefault?Rect(chooseBox.right+6,openBox.top,defaultW,29)
+                                              :Rect(openBox.left,openBox.bottom+5,145,27);
+            if(sheet::Act(p.ui,p.shell,Ui::Id("sys.manager.reset"),resetBox,L"Windows default",false,false,true)){
+                if(sys::TrySaveText(L"CovePerformanceManager",L""))p.m.performanceManager.clear();
+            }
+            p.ui.Name(L"Use Windows Task Manager");
+        }
+    }
 }
 
 void DrawNet(PageCtx& p) {
@@ -399,9 +435,11 @@ void Tile(PageCtx& p, int id, const D2D1_RECT_F& r) { // one quick tile: its sta
     case Model::kTlSaver: {
         static int saverHere = -1; // asked once: the state's shape doesn't change while running
         if (saverHere < 0) saverHere = sys::SaverAvailable() ? 1 : 0;
-        bool saver = saverHere && sys::SaverOn();
-        if (w::Tile(ui, t, uid, r, glyph::Saver, label(L"Energy saver", L"Saver"), saver ? L"On" : L"Off", saver, saverHere != 0) && !sys::SetSaver(!saver))
-            p.wantClose = true; // older windows: its settings page opened instead
+        bool saver = saverHere && m.energySaver;
+        if (w::Tile(ui,t,uid,r,glyph::Saver,label(L"Energy saver",L"Saver"),saver?L"On":L"Off",saver,saverHere!=0)){
+            if(sys::SetSaver(!saver))m.energySaver=!saver;
+            else p.wantClose=true;
+        }
         break;
     }
     case Model::kTlAir: {
@@ -513,6 +551,8 @@ void QuickTiles(PageCtx& p, D2D1_RECT_F quick) { // the picked tiles; right-clic
     if (n > 0 && Width(quick) >= kStackedW &&
         std::all_of(shown.begin(), shown.end(), [](int id) { return id==Model::kTlSnip || id==Model::kTlColor; }))
         quick.bottom = (std::min)(quick.bottom, quick.top + n * 48.f + (n - 1) * kQuickGap);
+    if(n>=3&&n<=4&&Width(quick)>=2*kStackedW+kQuickGap)
+        quick.bottom=(std::min)(quick.bottom,quick.top+2*48.f+kQuickGap);
     p.spotTiles = quick;
     if (ui.RClick(quick)) m.studioAsk = Model::kStudioTiles;
     if (n == 0) { // every tile taken off: a way to bring them back
@@ -851,6 +891,20 @@ void DrawSystemActions(PageCtx& p) {
         }
     }
 
-    QuickTiles(p, {a.left, power.bottom + 12, a.right, a.bottom});
+    if(!p.m.contextualIsland){QuickTiles(p,{a.left,power.bottom+12,a.right,a.bottom});return;}
+    // System actions are Windows controls, not screenshot/color utility duplicates.
+    const auto area=Rect(a.left,power.bottom+12,Width(a),(std::min)(a.bottom-power.bottom-12,106.f));
+    if(Height(area)<=0)return;
+    const float cw=(Width(area)-kQuickGap)/2.f,ch=(Height(area)-kQuickGap)/2.f;
+    if(cw<=0||ch<=0)return;
+    auto box=[&](int i){return Rect(area.left+(i%2)*(cw+kQuickGap),area.top+(i/2)*(ch+kQuickGap),cw,ch);};
+    Tile(p,Model::kTlNight,box(0));
+    Tile(p,Model::kTlSaver,box(1));
+    if(w::Tile(ui,t,Ui::Id("sys.action.display"),box(2),glyph::Dashboard,L"Display settings",L"",false)){
+        p.wantClose=true;p.wantSettingsUri=L"ms-settings:display";
+    }
+    if(w::Tile(ui,t,Ui::Id("sys.action.storage"),box(3),glyph::Disk,L"Storage settings",L"",false)){
+        p.wantClose=true;p.wantSettingsUri=L"ms-settings:storagesense";
+    }
 
 }

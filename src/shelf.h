@@ -42,16 +42,22 @@ struct ShelfItem {
     bool textCut = false; // even longer than the shelf takes: its first part
     std::wstring note; // the user's own words, short
     bool pinned = false;
+    bool captured = false; // automatic clipboard origin, persisted; old unknown records stay visible in Saved
     uint32_t collection = 0; // the original Shelf is the default
     std::wstring sourceApp; // observed clipboard owner basename or tagged, explicitly qualified drag context; no title or path
     int count = 1; // how often it was added: re-adding moves it up instead of doubling
     int64_t at = 0; // last added, unix seconds
     uint32_t rgb = 0; // a colour's value
     std::wstring copiedTitle, copiedDescription; // explicitly requested, memory only
+    // Reserved explicit local origin: colon cannot occur in a Windows executable basename.
+    // Existing manifest metadata round-trips this marker even on older Cove builds.
+    bool QuickNote() const {return !captured && files.empty() && sourceApp==L"Cove:QuickNote";}
+    bool EarlierSavedText() const {return !QuickNote()&&!captured&&files.empty()&&kind==ShelfKind::Text&&sourceApp.empty()&&collection==0&&!text.empty();}
     bool HasFiles() const { return !files.empty(); }
     bool Stack() const { return files.size() > 1; }
     bool Long() const { return !textBlob.empty(); }
-    bool Kept() const { return pinned || !note.empty() || collection!=0; } // deliberately saved cards never aged out or cleared
+    bool Kept() const { return QuickNote() || pinned || !note.empty() || collection!=0; } // deliberately saved cards never aged out or cleared
+    bool InHistory() const {return shelfcue::InHistory(captured,Kept());}
     std::wstring Name() const; // file name, the first line, or the stack's size
 };
 
@@ -163,6 +169,7 @@ public:
 
     std::vector<std::wstring> Paths(uint64_t id, const std::vector<size_t>& picks); // its files as real files: a kept image becomes one in temp
     bool AddText(const std::wstring& text); // directly from the command bar, without touching the clipboard
+    bool AddQuickNote(const std::wstring& text); // same kept/encrypted manifest, explicit origin
     bool AddFiles(const std::vector<std::wstring>& paths); // what a zip or a convert made, as new cards
     void Relocate(const std::wstring& from, const std::wstring& to); // moved: cards follow their files, folders and all
     bool DragOut(uint64_t id, const std::vector<size_t>& picks, HWND owner, DropChoice* choice = nullptr); // modal shell drag, true if dropped somewhere; choice: space picks the shelf's own
@@ -210,7 +217,7 @@ private:
     bool Used(const std::wstring& path) const; // another card has that file too
     void ArmUndo(); // a timer for the earliest of them, none when there's nothing
     void Expire();
-    void PushFiles(std::vector<ShelfFile> files, int64_t at, const std::wstring& source = {}, std::vector<uint64_t>* newIds = nullptr); // cards of kStackMax, first first
+    void PushFiles(std::vector<ShelfFile> files, int64_t at, const std::wstring& source = {}, std::vector<uint64_t>* newIds = nullptr, bool captured = false); // cards of kStackMax, first first
     bool Whole(const ShelfItem& it, std::wstring& out) const; // a text, all of it; false when its file can't be read
     void Changed(); // version, a save soon, the next age check
     void ScheduleAge();
@@ -253,6 +260,7 @@ private:
     uint64_t captureEpoch = 1, captureCueId = 0; // only on the UI thread
     DWORD ownSeq = 0; // the clipboard's sequence number right after our own copy
     DWORD clipSourceSeq=0; // one pending clipboard notification only
+    DWORD resumeSequence=0; // ignore clipboard present before enabling capture
     std::wstring clipSourceApp;
     int clipTries = 0;
     HWND notify = nullptr, clipWnd = nullptr;

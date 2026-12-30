@@ -1,9 +1,22 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 
 namespace cove {
+inline constexpr uint64_t kFindInteractionGraceMs=750;
+// A captured scrollbar may leave the live region. A short internal wheel or
+// press also protects against an activation message while the pointer is still
+// inside Cove. Outside activation without capture remains intentional.
+inline bool FindInteractionProtected(bool launching,bool captured,bool inside,uint64_t now,uint64_t until){
+    return launching||captured||(inside&&now<until);
+}
+enum class FindWheelRoute { Ordinary, Scroll, Ignore };
+inline FindWheelRoute RouteFindWheel(bool find,bool horizontal,bool inside){
+    if(!find)return FindWheelRoute::Ordinary;
+    return horizontal||!inside?FindWheelRoute::Ignore:FindWheelRoute::Scroll;
+}
 // Remap the selected row in the last rendered list to the current command ID.
 // A missing ID is NOT an invitation to run the command which slid into that row.
 inline int ResolveFindCommand(const std::vector<int>& shown,const std::vector<int>& current,int index,bool unavailable=false){

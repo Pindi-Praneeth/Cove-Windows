@@ -1,0 +1,157 @@
+{
+  "Image": "Cove",
+  "RequestedSeconds": 14,
+  "ElapsedSeconds": 14.979,
+  "ValidSamples": 14,
+  "MissedSamples": 0,
+  "MatchedThreadSamples": 392,
+  "InvalidThreadSamples": 0,
+  "CompleteCounterCoverage": true,
+  "MeanContextSwitchesPerSecond": 326.02,
+  "PeakContextSwitchesPerSecond": 617.0,
+  "OneCoreCpuPercent": 0.313,
+  "PrivateCommitMiB": 37.72,
+  "WorkingSetMiB": 59.05,
+  "Threads": [
+    {
+      "Mean": 160.75,
+      "Peak": 308.5,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 160.75,
+      "Peak": 306.58,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 3.97,
+      "Peak": 9.54,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.55,
+      "Peak": 0.96,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    },
+    {
+      "Mean": 0.0,
+      "Peak": 0.0,
+      "ObservedSamples": 14
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "Build": "045-on",
+  "Pass": 1,
+  "WallMs": 13767.1407,
+  "Before": [
+    {
+      "Name": "Everything",
+      "CPU": 97.78125,
+      "PrivateCommit": 211693568,
+      "WorkingSet": 226045952
+    },
+    {
+      "Name": "Everything",
+      "CPU": null,
+      "PrivateCommit": 3182592,
+      "WorkingSet": 11644928
+    },
+    {
+      "Name": "switchblade",
+      "CPU": 53.84375,
+      "PrivateCommit": 278544384,
+      "WorkingSet": 144093184
+    }
+  ],
+  "After": [
+    {
+      "Name": "Everything",
+      "CPU": 120.390625,
+      "PrivateCommit": 211693568,
+      "WorkingSet": 226045952
+    },
+    {
+      "Name": "Everything",
+      "CPU": null,
+      "PrivateCommit": 3182592,
+      "WorkingSet": 11644928
+    },
+    {
+      "Name": "switchblade",
+      "CPU": 53.84375,
+      "PrivateCommit": 278544384,
+      "WorkingSet": 144093184
+    }
+  ]
+}

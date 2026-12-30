@@ -1,3 +1,4 @@
+#include "text_entry.h"
 // Volume mixer sheet: a small mixing console. The master and the microphone first, then each group with its apps folded under it,
 // then the apps on their own. Groups, chat mix, ducking and profiles are shared with halobar.
 #include <algorithm>
@@ -254,10 +255,11 @@ void Editor(PageCtx& p, const D2D1_RECT_F& r) { // one group: name, color, icon,
     bool typing = m.nameFor == g;
     c.Fill(field, 10, t.track.Mix(t.cardHi, typing ? 0.6f : 0.3f));
     c.Stroke(field, 10, typing ? t.accent.Alpha(0.8f) : t.hairTop, 1);
-    std::wstring shown = typing ? m.nameEdit + ((int)(ui.Now() * 2) % 2 ? L"" : L"|") : grp.name;
-    c.Text(shown, Inset(field, 12, 0), Weight::Medium, 13, t.text);
-    if (typing) ui.KeepAlive(); // the caret blinks
-    if (!typing && ui.Button(Ui::Id("mix.ed.name"), field).clicked) m.nameFor = g, m.nameEdit = grp.name;
+    const auto nameId=Ui::Id("mix.ed.name");
+    auto hit=ui.Button(nameId,field);ui.MarkText(nameId);ui.Name(L"Group name");
+    if(typing)cove::text_entry::Draw(ui,t,nameId,Inset(field,12,0),m.nameEdit,m.EditFor(Model::kTextMixer),!m.textFocusSuspended,L"",Weight::Medium,13);
+    else c.TextOnce(grp.name,Inset(field,12,0),Weight::Medium,13,t.text);
+    if(!typing&&hit.clicked){m.nameFor=g;m.nameEdit=grp.name;m.ResetTextEdit();}
     y += 42;
     for (int k = 0; k < sys::Desk::kColors; ++k) { // color
         D2D1_POINT_2F o = {x + 11 + k * 28.0f, y + 11};

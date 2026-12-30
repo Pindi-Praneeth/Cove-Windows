@@ -42,10 +42,12 @@ struct PageCtx {
     enum Compose { NoCompose, NewTask, NewNote };
     Compose wantCompose = NoCompose;
     int dashboardVisible = 0;
+    bool performanceGpuVisible = false;
     bool wantFindFocus = false; // explicit search field/chip click, never passive repaint
     const wchar_t* wantSettingsUri = nullptr; // fixed, trusted Windows URI; launch after render, never from a draw callback
     ID2D1Bitmap* studioBlur = nullptr; // only the widget studio’s already-cached wallpaper blur
     D2D1_RECT_F studioWall{};
+    std::wstring wantWebUri; // validated HTTPS shortcut, opened after rendering
 };
 
 void VizGlow(PageCtx& p, const D2D1_RECT_F& r, float scale, const Theme& t); // audio-reactive glow behind art, in t's accent
@@ -69,6 +71,7 @@ void WaveLine(Canvas& c, float a0, float a1, float cy, float amp, double now, Co
 
 void DrawHome(PageCtx& p);
 void DrawMedia(PageCtx& p);
+void DrawLaunchLinks(PageCtx& p);
 void DrawSys(PageCtx& p);
 void DrawNet(PageCtx& p);
 void DrawTools(PageCtx& p);
@@ -80,6 +83,7 @@ void DrawShelf(PageCtx& p); // files and notes dropped on the island
 void DrawWidgetsPage(PageCtx& p); // the board of widgets
 void DrawGames(PageCtx& p); // what's played, for how long, and how the games page behaves
 void ForgetGameArt(); // with the device: the pictures below belong to it, and the clips' too
+void DrawCaptureActions(PageCtx& p,const D2D1_RECT_F& r); // action-only, defers requests to host
 void DrawCapture(PageCtx& p); // screenshots and screen recording: the keys, the settings, the sounds and what was caught
 void ForgetCaptureArt(); // with the device: the captures' thumbnails belong to it
 void ForgetClipArt();
@@ -98,6 +102,7 @@ void Tile(PageCtx& p, int id, const D2D1_RECT_F& r); // one of the tools page's 
 void ForgetShelfArt(); // the device is going: drop the shelf's preview bitmaps
 bool ShelfSearchKey(Model& m,WPARAM key); // focus, navigate and paste from Shelf search
 bool ShelfCancelInteraction(); // Escape closes a local menu, selection or carry first
+void ShelfEnter(Model& m,bool history=true); // fresh view; explicit saved actions opt out
 void ShelfClosed(); // the panel went up: the shelf's menus and open card go with it
 void ShelfToast(const wchar_t* text); // a word at the bottom of the shelf page, on its next frame
 void FlipArt(PageCtx& p, const D2D1_RECT_F& r, float radius, float iconPx); // album art that turns over on a track change

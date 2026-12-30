@@ -53,6 +53,40 @@ constexpr bool VerifiedArtworkRecording(bool app,bool title,bool artist,bool alb
         (firstDuration>secondDuration?firstDuration-secondDuration:secondDuration-firstDuration)<=20000000LL;
 }
 constexpr bool SeekAvailable(bool advertised,std::int64_t duration){return advertised&&duration>0;}
+constexpr std::int64_t SeekTarget(std::int64_t start,std::int64_t duration,std::int64_t relative){
+    return duration>0?start+std::clamp<std::int64_t>(relative,0,duration):start;
+}
+// Providers can raise TimelinePropertiesChanged before MediaPropertiesChanged.
+// A fresh near-start report, with a changed length or a clear rewind from the
+// previous timeline, can belong to the incoming recording. Keep just this
+// bounded evidence. A mere repeat of an old signature is never a handoff.
+class TimelineLead {
+    std::uint64_t signature_=0, at_=0;
+public:
+    static constexpr std::uint64_t WindowMs=2500;
+    void Observe(std::uint64_t signature,std::uint64_t priorSignature,std::uint64_t at,
+                 std::int64_t duration,std::int64_t position,
+                 std::int64_t oldDuration,std::int64_t oldPosition) {
+        if(!signature||signature==priorSignature||duration<=0)return;
+        constexpr std::int64_t nearStart=50000000LL, rewind=30000000LL;
+        if(oldDuration>0&&position>=0&&position<=nearStart&&
+           (duration!=oldDuration||oldPosition>position+rewind)){
+            signature_=signature;at_=at;
+        }else Reset();
+    }
+    bool Matches(std::uint64_t signature,std::uint64_t now) const {
+        return signature!=0&&signature==signature_&&now>=at_&&now-at_<WindowMs;
+    }
+    void Reset(){signature_=0;at_=0;}
+};
+// On real metadata change, a report already assigned to the prior recording
+// is stale unless a fresh transition-shaped event led the metadata.
+constexpr bool RejectTimeline(std::uint64_t incoming,std::uint64_t previous,
+                              std::uint64_t rejected,bool sameSession,bool sameRecording,
+                              bool ledMetadata){
+    if(!incoming||!sameSession)return false;
+    return (incoming==rejected)||(!sameRecording&&incoming==previous&&!ledMetadata);
+}
 // A navigation burst is not proof that a fresh timeline arrived. Retry the
 // selected transport for a bounded interval, even when its artwork is ready.
 // This never grants seek capability, invents time or sends playback commands.

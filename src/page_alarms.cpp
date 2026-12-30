@@ -1,3 +1,4 @@
+#include "text_entry.h"
 // The tools page's alarm tab: two views so both list and time editor fit cleanly in narrow sidebars too.
 #include <algorithm>
 #include <cmath>
@@ -85,7 +86,8 @@ void LabelField(PageCtx& p, const D2D1_RECT_F& r) {
     const Theme& t = p.shell;
     Model& m = p.m;
     bool typing = m.field == Model::kFieldAlarmLabel;
-    Ui::Hit h = ui.Button(Ui::Id("al.label"), r);
+    const auto id=Ui::Id("al.label");
+    Ui::Hit h=ui.Button(id,r);ui.MarkText(id);
     ui.Name(L"Alarm label", typing ? m.fieldEdit : m.alarmLabel);
     float hov = ui.Smooth(Ui::Id("al.label.h"), h.hover || typing ? 1.0f : 0.0f, 16);
     c.Fill(r, Height(r) / 2, t.track.Mix(t.cardHi, 0.3f + 0.3f * hov));
@@ -93,15 +95,13 @@ void LabelField(PageCtx& p, const D2D1_RECT_F& r) {
     c.Icon(glyph::Edit, {r.left + 16, (r.top + r.bottom) / 2}, 14, typing ? t.accentHi : t.textDim);
     D2D1_RECT_F text = {r.left + 30, r.top, r.right - 12, r.bottom};
     if (typing) {
-        bool caret = (int)(ui.Now() * 2) % 2 == 0;
-        c.Text(m.fieldEdit + (caret ? L"|" : L""), text, Weight::Regular, 12, t.text);
-        ui.KeepAlive();
+        cove::text_entry::Draw(ui,t,id,text,m.fieldEdit,m.EditFor(Model::kFieldAlarmLabel),!m.textFocusSuspended,L"Label (optional)",Weight::Regular,12);
     } else if (!m.alarmLabel.empty()) {
         c.Text(m.alarmLabel, text, Weight::Regular, 12, t.text);
     } else {
         c.Text(L"Label (optional)", text, Weight::Light, 11.5f, t.textLow);
     }
-    if (h.clicked && !typing) m.field = Model::kFieldAlarmLabel, m.fieldEdit = m.alarmLabel;
+    if (h.clicked && !typing){m.field=Model::kFieldAlarmLabel;m.fieldEdit=m.alarmLabel;m.ResetTextEdit();}
 }
 
 void DrawEditor(PageCtx& p, const D2D1_RECT_F& r) {

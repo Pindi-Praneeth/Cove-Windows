@@ -1,3 +1,4 @@
+#include "text_entry.h"
 // Wi-Fi sheet: the panel is one big wifi fan. Your connection is its source at the bottom, the networks nearby ride its arcs,
 // strong ones close to the source and weak ones out on the far waves.
 #include <algorithm>
@@ -148,19 +149,15 @@ bool Password(PageCtx& p, const D2D1_RECT_F& r, const sys::WifiNet& n) { // join
     c.TextSp(m.passWrong ? L"THAT PASSWORD DIDN'T WORK" : L"JOIN", Rect(r.left, r.top + 2, Width(r), 12), Weight::Medium, 9, m.passWrong ? kDanger : t.textLow, 1.4f);
     c.Text(n.ssid, Rect(r.left, r.top + 16, Width(r), 26), Weight::Semi, 19, t.text);
     D2D1_RECT_F field = Rect(r.left, r.bottom - 36, (std::max)(72.f,Width(r)-108.f), 32);
-    if (ui.Button(Ui::Id("wifi.pass"), field).clicked) m.passFocus = true;
+    const auto id=Ui::Id("wifi.pass");
+    auto hit=ui.Button(id,Rect(field.left,field.top,Width(field)-46,Height(field)));ui.MarkText(id);ui.Name(L"Wi-Fi password");
+    if(hit.clicked)m.passFocus=true;
     c.Fill(field, 16, t.veil.Alpha(0.55f));
     c.Stroke(field, 16, (m.passWrong ? kDanger : t.accentHi).Alpha(0.8f), 1.3f);
     D2D1_RECT_F text = {field.left + 14, field.top, field.right - 48, field.bottom};
-    if (m.passEdit.empty()) {
-        c.Text(L"Password", text, Weight::Light, 12.5f, t.textLow);
-    } else { // drawn and measured outside every cache, so the typed text is kept nowhere but the field
-        std::wstring shown = m.passShow ? m.passEdit : std::wstring(m.passEdit.size(), L'•');
-        float tw = c.TextOnce(shown, text, Weight::Medium, 13, t.text);
-        SecureZeroMemory(shown.data(), shown.size() * sizeof(wchar_t));
-        float caret = text.left + (std::min)(tw, Width(text) - 2); // a steady caret, no blinking frames
-        c.Line({caret + 2, field.top + 9}, {caret + 2, field.bottom - 9}, t.accentHi, 1.5f, false);
-    }
+    std::wstring shown=m.passShow?m.passEdit:std::wstring(m.passEdit.size(),L'\u2022');
+    cove::text_entry::Draw(ui,t,id,text,shown,m.EditFor(Model::kTextPass),m.passFocus&&!m.textFocusSuspended,L"Password",Weight::Medium,13);
+    SecureZeroMemory(shown.data(),shown.size()*sizeof(wchar_t));
     D2D1_RECT_F eye = Rect(field.right - 46, field.top + 6, 38, 20);
     if (ui.Button(Ui::Id("wifi.pass.show"), eye).clicked) m.passShow = !m.passShow;
     c.Text(m.passShow ? L"Hide" : L"Show", eye, Weight::Medium, 11, t.textDim, Align::Center);

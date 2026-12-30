@@ -99,4 +99,30 @@ void Workspace(Model &m, int id, int action) {
         }
     m.coveMessage = std::to_wstring(opened) + L" of " + std::to_wstring(paths.size()) + L" open requests accepted";
 }
+void PerformanceManager(Model& m, HWND owner, int action) {
+    auto safe=[](const S& path){
+        if(!trends::ValidExe(path)||GetDriveTypeW(path.substr(0,3).c_str())!=DRIVE_FIXED)return false;
+        DWORD attr=GetFileAttributesW(path.c_str());
+        if(attr==INVALID_FILE_ATTRIBUTES||(attr&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return false;
+        // A user-chosen .exe only, not a shell URI, shortcut, command, or network path.
+        return true;
+    };
+    if(action==2){
+        auto chosen=Choose(owner,false);
+        if(chosen.empty())return;
+        if(!safe(chosen)){m.coveMessage=L"Choose an existing local executable";return;}
+        if(sys::TrySaveText(L"CovePerformanceManager",chosen))m.performanceManager=std::move(chosen);
+        return;
+    }
+    if(action!=1)return;
+    auto start=[](const S& path){
+        STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+        const auto folder=path.substr(0,path.find_last_of(L'\\'));
+        if(!CreateProcessW(path.c_str(),nullptr,nullptr,nullptr,FALSE,0,nullptr,folder.c_str(),&si,&pi))return false;
+        CloseHandle(pi.hThread);CloseHandle(pi.hProcess);return true;
+    };
+    if(safe(m.performanceManager)&&start(m.performanceManager))return;
+    wchar_t dir[MAX_PATH]{};UINT n=GetSystemDirectoryW(dir,MAX_PATH);
+    if(n&&n<MAX_PATH-13)start(S(dir)+L"\\Taskmgr.exe");
+}
 } // namespace cove

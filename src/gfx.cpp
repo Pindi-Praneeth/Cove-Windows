@@ -1,4 +1,6 @@
+#include "mem.h"
 #include "gfx.h"
+#include "glyphs.h"
 #include "cover_perspective.h"
 
 #include <d2d1_1helper.h>
@@ -219,7 +221,7 @@ void Settle(ID3D11Device* d) {
 void GiveBack() {
     HEAP_OPTIMIZE_RESOURCES_INFORMATION info{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
     HeapSetInformation(nullptr, HeapOptimizeResources, &info, sizeof(info)); // decommit free heap blocks
-    SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0); // then trim what's left idle
+    if (mem::Now() >= mem::Tight) SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0); // only when memory is constrained; retain hot pages otherwise
 }
 
 ID2D1Factory3* D2D() { return g->d2d.Get(); }
@@ -655,9 +657,45 @@ void Canvas::TextSp(const std::wstring& s, const D2D1_RECT_F& r, Weight w, float
     if (l) rt->DrawTextLayout({r.left, r.top}, l, Brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
-void Canvas::Icon(int glyph, D2D1_POINT_2F center, float size, Color c, bool filled) {
+void Canvas::Icon(int glyph, D2D1_POINT_2F center, float size, Color c, bool filled,float motion) {
     wchar_t ch = (wchar_t)glyph; // codepoints are bmp, fits one wchar
     if (listening) Say(L"", glyph, {center.x - size / 2, center.y - size / 2, center.x + size / 2, center.y + size / 2});
+    if(glyph==glyph::Shelf){
+        // A real, scale-independent shelf: two books and a small storage box.
+        // Preserve the original semantic glyph ID for visual and native checks.
+        const float u=size/24.f,w=1.8f*u;
+        auto p=[&](float x,float y){return D2D1_POINT_2F{center.x+x*u,center.y+y*u};};
+        auto rect=[&](float x,float y,float width,float height){return Rect(center.x+x*u,center.y+y*u,width*u,height*u);};
+        // Rock the two books toward the support; settle exactly into the original mark.
+        if(motion>0.f){
+            D2D1_MATRIX_3X2_F was{};rt->GetTransform(&was);
+            rt->SetTransform(D2D1::Matrix3x2F::Rotation(-11.f*motion,p(-7.f,4.f))*was);
+            Stroke(rect(-9.f,-10.f,4.f,14.f),.8f*u,c,w);
+            rt->SetTransform(D2D1::Matrix3x2F::Rotation(9.f*motion,p(-2.7f,4.f))*was);
+            Stroke(rect(-4.5f,-8.f,3.5f,12.f),.65f*u,c,w);
+            rt->SetTransform(was);
+        }else{
+            Stroke(rect(-9.f,-10.f,4.f,14.f),.8f*u,c,w);
+            Stroke(rect(-4.5f,-8.f,3.5f,12.f),.65f*u,c,w);
+        }
+        Stroke(rect(.8f,-4.f,8.2f,8.f),1.1f*u,c,w);
+        if(size>=17.f)Line(p(3.4f,-1.2f),p(6.4f,-1.2f),c,w);
+        Line(p(-10.5f,5.8f),p(10.5f,5.8f),c,w);
+        Line(p(-8.2f,5.8f),p(-8.2f,9.f),c,w);
+        Line(p(8.2f,5.8f),p(8.2f,9.f),c,w);
+        return;
+    }
+    if(glyph==glyph::Palette){
+        // A small native palette; no new font, texture or cache required.
+        const float u=size/24.f;
+        auto p=[&](float x,float y){return D2D1_POINT_2F{center.x+x*u,center.y+y*u};};
+        Ring(center,9.4f*u,c,1.8f*u);
+        Dot(p(-4.5f,-3.5f),1.65f*u,c);
+        Dot(p(.0f,-5.4f),1.65f*u,c);
+        Dot(p(4.6f,-2.7f),1.65f*u,c);
+        Ring(p(2.8f,4.0f),2.8f*u,c,1.4f*u);
+        return;
+    }
     IDWriteTextFormat* f = gfx::IconFmt(size, filled);
     if (!f) return;
     IDWriteTextLayout* l = Layout(std::wstring(1, ch), f, 2 * size, 2 * size, 0); // 2x box, centered format does the rest; cached like text, drawtext would reshape every frame

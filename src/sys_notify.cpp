@@ -1,149 +1,232 @@
 #include "notify.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <mutex>
 
 #include "notifs.h"
+#include "notice_policy.h"
 
 namespace sys {
 namespace {
 
-// new notifications come straight from windows' own notification database, the way halobar reads them:
-// it's written even with windows' banners switched off, where neither a popup nor the notification listener sees anything
-constexpr DWORD kSettleMs = 150; // windows writes the database in a few bursts: read once they've settled
-constexpr DWORD kPollMs = 3000; // safety net for a folder change that went missing
-constexpr size_t kReadMax = 20; // newest rows looked at per read, a burst of messages fits easily
-constexpr size_t kQueueMax = 4; // a flood keeps only the latest few
+// Windows' own read-only notification database; no Cove history or new
+// periodic worker. A specific DB/WAL change opens a bounded settle window.
+// Win32 may delay file changes until cached writes flush. The 3s fallback
+// stays at its original cadence and only reads on a changed metadata stamp.
+constexpr size_t kReadMax = 20;
+constexpr size_t kQueueMax = 4;
+constexpr DWORD kChangeFilter=FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_LAST_WRITE|
+    FILE_NOTIFY_CHANGE_SIZE|FILE_NOTIFY_CHANGE_CREATION;
 
 struct State {
     HWND hwnd = nullptr;
     UINT msg = 0;
-    HANDLE change = INVALID_HANDLE_VALUE; // the notifications folder, signalled on every write
+    HANDLE dir = INVALID_HANDLE_VALUE;
+    HANDLE change = nullptr;
+    OVERLAPPED request{};
+    alignas(DWORD) std::array<BYTE,4096> events{};
+    bool watchPending=false; // scheduler protects pending overlapped request
     PTP_WAIT wait = nullptr;
     PTP_TIMER settle = nullptr, poll = nullptr;
-    std::atomic<bool> live{true}, busy{false};
-    std::atomic<int64_t> stamp{0}; // the database's write stamp at the last read
-    int64_t lastId = -1; // newest notification already seen, -1 until the first read; only reads touch it
-    std::mutex mu; // guards pending
-    std::deque<Toast> pending; // several at once show one after another
+    std::atomic<bool> live{true};
+    std::mutex scheduler; // protects gate and timer/wait arming against Stop
+    notice::Gate gate;
+    notice::StampGate stamps;
+    int64_t lastId = -1; // only the gate's single reader touches this and stamps
+    std::mutex mu;
+    std::deque<Toast> pending;
 };
 
-void Arm(PTP_TIMER t, DWORD dueMs, DWORD periodMs) {
+void ArmTimer(PTP_TIMER t,DWORD dueMs,DWORD periodMs) {
     ULARGE_INTEGER due;
-    due.QuadPart = (ULONGLONG)(-(LONGLONG)dueMs * 10000); // relative, 100 ns units
-    FILETIME ft = {due.LowPart, due.HighPart};
-    SetThreadpoolTimer(t, &ft, periodMs, periodMs ? 1000 : 0); // the poll gets a second of slack, windows batches its wakeups
+    due.QuadPart = (ULONGLONG)(-(LONGLONG)dueMs * 10000);
+    FILETIME ft = {due.LowPart,due.HighPart};
+    SetThreadpoolTimer(t,&ft,periodMs,periodMs?1000:0);
 }
 
-void Read(State* s) { // on a pool thread: anything newer than the last one seen goes in line
-    if (!s->live || s->busy.exchange(true)) return; // one read at a time, the next change catches up
-    int64_t stamp = NotifStamp();
-    bool first = s->lastId < 0; // the first read only learns where history ends
-    if (stamp != s->stamp.load() || first) {
-        bool ok = false;
-        std::vector<Notif> fresh = ReadNotifs(kReadMax, &ok); // newest first; names come from the shell, never on the ui thread
-        if (!ok) { // locked mid-write or not there yet: neither history nor "seen", the next change or poll reads again
-            s->busy = false;
-            return;
-        }
-        s->stamp = stamp; // only a read that worked counts the change as seen
-        int64_t seen = first ? INT64_MAX : s->lastId; // first: nothing counts as new
-        if (first) {
-            s->lastId = 0;
-            for (const Notif& n : fresh) s->lastId = (std::max)(s->lastId, n.id); // by id, not arrival order: a higher id is newer
-        }
-        size_t added = 0;
-        for (auto it = fresh.rbegin(); it != fresh.rend(); ++it) { // oldest first, the order they arrived
-            if (it->id <= seen) continue;
-            s->lastId = (std::max)(s->lastId, it->id);
-            std::lock_guard lock(s->mu);
-            s->pending.push_back(Toast{it->app, it->title, it->body});
-            while (s->pending.size() > kQueueMax) s->pending.pop_front();
-            ++added;
-        }
-        if (added && s->live && IsWindow(s->hwnd)) PostMessageW(s->hwnd, s->msg, 0, 0);
+void Schedule(State* s,notice::Arm arm) { // scheduler already locked
+    if(arm!=notice::Arm::None&&s->settle)ArmTimer(s->settle,notice::Delay(arm),0);
+}
+
+bool Watch(State* s) { // scheduler already locked
+    if(!s->wait||!s->change||s->watchPending)return false;
+    if(!ResetEvent(s->change))return false;
+    s->request={};s->request.hEvent=s->change;
+    if(!ReadDirectoryChangesW(s->dir,s->events.data(),static_cast<DWORD>(s->events.size()),FALSE,
+        kChangeFilter,nullptr,&s->request,nullptr))return false;
+    s->watchPending=true;
+    SetThreadpoolWait(s->wait,s->change,nullptr);
+    return true;
+}
+
+bool RelevantEvents(const State& s,DWORD bytes) {
+    // A zero-byte result means the OS discarded its change buffer. Force
+    // one bounded read instead of treating that as "no changes."
+    if(!bytes||bytes>s.events.size())return true;
+    constexpr auto head=offsetof(FILE_NOTIFY_INFORMATION,FileName);
+    size_t at=0;
+    while(at<bytes){
+        if(at%alignof(DWORD)||bytes-at<head)return true;
+        const auto* e=reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(s.events.data()+at);
+        const size_t n=e->FileNameLength;
+        if(n%sizeof(wchar_t)||n>bytes-at-head)return true;
+        if(notice::RelevantFile({e->FileName,n/sizeof(wchar_t)}))return true;
+        const size_t next=e->NextEntryOffset;
+        if(!next)break;
+        if(next<head+n||next>bytes-at)return true;
+        at+=next;
     }
-    s->busy = false;
+    return false;
 }
 
-void CALLBACK OnTimer(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_TIMER) { Read(static_cast<State*>(ctx)); }
+struct Result { bool ok=false, empty=false; };
 
-void CALLBACK OnChange(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_WAIT wait, TP_WAIT_RESULT) {
-    auto* s = static_cast<State*>(ctx);
-    if (!s->live) return;
-    FindNextChangeNotification(s->change); // re-arm the folder watch before reading, so no write slips between
-    SetThreadpoolWait(wait, s->change, nullptr);
-    Arm(s->settle, kSettleMs, 0); // pushed back by each write in a burst
+Result Read(State* s,bool event) {
+    const int64_t stamp=NotifStamp();
+    const bool first=s->lastId<0;
+    if(!first&&!s->stamps.Needs(stamp,event))return {true,false};
+    if(first) {
+        const auto high=NotificationHighWater();
+        if(high<0)return {};
+        s->lastId=high;
+        s->stamps.Success(stamp);
+        return {true,false};
+    }
+    bool ok=false;
+    auto high=s->lastId;
+    auto fresh=ReadNewPillNotifs(s->lastId,kReadMax,high,&ok);
+    if(!ok)return {};
+    if(!fresh.empty()&&s->live){
+        {
+            std::lock_guard lock(s->mu);
+            for(auto it=fresh.rbegin();it!=fresh.rend();++it){
+                s->pending.push_back(Toast{std::move(it->app),std::move(it->title),std::move(it->body)});
+                while(s->pending.size()>kQueueMax)s->pending.pop_front();
+            }
+        }
+        if(s->live&&IsWindow(s->hwnd))PostMessageW(s->hwnd,s->msg,0,0);
+    }
+    s->lastId=high;
+    s->stamps.Success(stamp);
+    // A WAL event may precede commit. Only an event-driven empty read
+    // receives one confirmation; idle periodic reads never arm another.
+    return {true,fresh.empty()};
 }
 
+void CALLBACK OnTimer(PTP_CALLBACK_INSTANCE,PVOID ctx,PTP_TIMER timer) {
+    auto* s=static_cast<State*>(ctx);
+    const bool fromSettle=timer==s->settle;
+    {
+        std::lock_guard lock(s->scheduler);
+        if(!s->live||!s->gate.Begin(fromSettle))return;
+    }
+    Result result;
+    try { result=Read(s,fromSettle); } catch (...) {}
+    {
+        std::lock_guard lock(s->scheduler);
+        const auto arm=s->gate.Finished(result.ok,fromSettle,result.empty);
+        if(s->live)Schedule(s,arm);
+    }
 }
 
-struct NotifyWatch::Impl {
-    std::shared_ptr<State> s;
-};
+void CALLBACK OnChange(PTP_CALLBACK_INSTANCE,PVOID ctx,PTP_WAIT,TP_WAIT_RESULT) {
+    auto* s=static_cast<State*>(ctx);
+    std::lock_guard lock(s->scheduler);
+    if(!s->live||!s->watchPending)return;
+    DWORD bytes=0;
+    const bool ok=GetOverlappedResult(s->dir,&s->request,&bytes,FALSE)!=FALSE;
+    const DWORD error=ok?ERROR_SUCCESS:GetLastError();
+    if(error==ERROR_IO_INCOMPLETE){SetThreadpoolWait(s->wait,s->change,nullptr);return;}
+    s->watchPending=false;
+    const bool overflow=error==ERROR_NOTIFY_ENUM_DIR;
+    const bool relevant=overflow||(ok&&RelevantEvents(*s,bytes));
+    // Continue using the same buffered directory handle. The kernel keeps
+    // changes between requests; no -shm or unrelated file wakes SQLite.
+    if(ok||overflow)Watch(s);
+    if(relevant)Schedule(s,s->gate.Changed());
+    // On an unrecoverable watch error, the existing safety timer remains.
+}
+
+} // namespace
+
+struct NotifyWatch::Impl { std::shared_ptr<State> s; };
 
 NotifyWatch::NotifyWatch() = default;
 NotifyWatch::~NotifyWatch() { Stop(); }
 
-void NotifyWatch::Start(HWND notify, UINT msg) {
-    if (impl) return;
-    auto s = std::make_shared<State>();
-    s->hwnd = notify;
-    s->msg = msg;
-    wchar_t dir[MAX_PATH] = {};
-    ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\Microsoft\\Windows\\Notifications", dir, MAX_PATH);
-    s->change = FindFirstChangeNotificationW(dir, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
-    s->settle = CreateThreadpoolTimer(OnTimer, s.get(), nullptr);
-    s->poll = CreateThreadpoolTimer(OnTimer, s.get(), nullptr);
-    if (s->change != INVALID_HANDLE_VALUE && s->settle) {
-        s->wait = CreateThreadpoolWait(OnChange, s.get(), nullptr);
-        if (s->wait) SetThreadpoolWait(s->wait, s->change, nullptr);
+void NotifyWatch::Start(HWND notify,UINT msg) {
+    if(impl)return;
+    auto s=std::make_shared<State>();
+    s->hwnd=notify;
+    s->msg=msg;
+    wchar_t dir[MAX_PATH]={};
+    const DWORD n=ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\Microsoft\\Windows\\Notifications",dir,MAX_PATH);
+    if(n&&n<=MAX_PATH){
+        s->dir=CreateFileW(dir,FILE_LIST_DIRECTORY,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+            nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OVERLAPPED,nullptr);
+        if(s->dir!=INVALID_HANDLE_VALUE)s->change=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     }
-    if (!s->wait && !s->poll) { // nothing would ever look
-        impl = std::make_shared<Impl>(Impl{s});
-        Stop();
-        return;
+    s->settle=CreateThreadpoolTimer(OnTimer,s.get(),nullptr);
+    s->poll=CreateThreadpoolTimer(OnTimer,s.get(),nullptr);
+    if(s->change&&s->settle)s->wait=CreateThreadpoolWait(OnChange,s.get(),nullptr);
+    impl=std::make_shared<Impl>(Impl{s});
+    bool watched=false;
+    {
+        std::lock_guard lock(s->scheduler);
+        watched=Watch(s.get());
+        if(s->settle){s->gate.Changed();ArmTimer(s->settle,1,0);}
+        if(s->poll)ArmTimer(s->poll,s->settle?notice::kPollMs:1,notice::kPollMs);
     }
-    if (s->poll) Arm(s->poll, kPollMs, kPollMs);
-    if (s->settle) Arm(s->settle, 1, 0); // the first read, off the ui thread: only notifications from now on
-    impl = std::make_shared<Impl>(Impl{s});
+    if(!watched&&!s->poll)Stop();
 }
 
 void NotifyWatch::Stop() {
-    if (!impl) return;
-    State* s = impl->s.get();
-    s->live = false;
-    if (s->wait) {
-        SetThreadpoolWait(s->wait, nullptr, nullptr);
-        WaitForThreadpoolWaitCallbacks(s->wait, TRUE);
+    if(!impl)return;
+    State* s=impl->s.get();
+    {
+        std::lock_guard lock(s->scheduler);
+        s->live=false;
+    }
+    if(s->wait){
+        SetThreadpoolWait(s->wait,nullptr,nullptr);
+        WaitForThreadpoolWaitCallbacks(s->wait,TRUE);
         CloseThreadpoolWait(s->wait);
     }
-    for (PTP_TIMER t : {s->settle, s->poll}) { // after the wait: it can arm the settle timer
-        if (!t) continue;
-        SetThreadpoolTimer(t, nullptr, 0, 0);
-        WaitForThreadpoolTimerCallbacks(t, TRUE);
+    if(s->watchPending){
+        CancelIoEx(s->dir,&s->request);
+        DWORD ignored=0;
+        GetOverlappedResult(s->dir,&s->request,&ignored,TRUE); // buffer/OVERLAPPED outlive cancellation
+        s->watchPending=false;
+    }
+    for(PTP_TIMER t:{s->settle,s->poll}){
+        if(!t)continue;
+        SetThreadpoolTimer(t,nullptr,0,0);
+        WaitForThreadpoolTimerCallbacks(t,TRUE);
         CloseThreadpoolTimer(t);
     }
-    if (s->change != INVALID_HANDLE_VALUE) FindCloseChangeNotification(s->change);
-    impl.reset(); // no callback holds the state any more
+    if(s->change)CloseHandle(s->change);
+    if(s->dir!=INVALID_HANDLE_VALUE)CloseHandle(s->dir);
+    impl.reset();
 }
 
 bool NotifyWatch::Pop(Toast& out) {
-    if (!impl) return false;
+    if(!impl)return false;
     std::lock_guard lock(impl->s->mu);
-    if (impl->s->pending.empty()) return false;
-    out = std::move(impl->s->pending.front());
+    if(impl->s->pending.empty())return false;
+    out=std::move(impl->s->pending.front());
     impl->s->pending.pop_front();
     return true;
 }
 
 bool NotifyWatch::More() const {
-    if (!impl) return false;
+    if(!impl)return false;
     std::lock_guard lock(impl->s->mu);
     return !impl->s->pending.empty();
 }
 
-}
+} // namespace sys

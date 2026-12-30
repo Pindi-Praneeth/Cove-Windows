@@ -129,7 +129,7 @@ void WxCard(PageCtx& p, const D2D1_RECT_F& r) {
     const sys::Wx& wx = p.m.wx;
     w::Card(ui, t, r);
     const bool attributed=p.m.WeatherOn() && wx.valid;
-    if (attributed) weather_credit::Link(ui, Ui::Id("ov.weather.credit"), Rect(r.left+12,r.bottom-16,Width(r)-24,14), t.accentHi, !arranging,10.f,Align::Right);
+    if (attributed) weather_credit::Link(ui, Ui::Id("ov.weather.credit"), Rect(r.left+12,r.bottom-16,Width(r)-24,14), t.textDim, !arranging,10.f,Align::Right);
     Ui::Hit open = ui.Button(Ui::Id("ov.wx"), attributed ? D2D1_RECT_F{r.left,r.top,r.right,r.bottom-16} : r); // the card opens the calendar
     float lift = ui.Smooth(Ui::Id("ov.wx", 1), open.hover ? 1.0f : 0, 14);
     if (lift > 0.01f) c.Stroke(r, 22, t.accent.Alpha(0.30f * lift), 1.5f);
@@ -513,7 +513,7 @@ void DrawHome(PageCtx& p) {
     // The editor stays inside the dashboard's original shell. No fullscreen
     // studio or implicit switch to a different saved board.
     if(m.dashboardEdit){
-        c.Text(L"Dashboard layout",Rect(a.left+4,a.top,Width(a)-88,32),Weight::Semi,21,t.text);
+        c.Text(Width(a)>=440.f?L"Dashboard layout":L"Layout",Rect(a.left+4,a.top,Width(a)-92,32),Weight::Semi,21,t.text);
         if(chip(0,Rect(a.right-80,a.top,80,28),L"Done",true)){m.dashboardEdit=false;p.ui.Wake();return;}
         // All five sections share one editor; the header and footer stay fixed.
         // Short/narrow drawers scroll rather than clipping or squeezing rows.
@@ -521,7 +521,7 @@ void DrawHome(PageCtx& p) {
         const Choice choices[]={
             {L"Resource Spotlight",glyph::Cpu,0,0,sys::dashboard::Spotlight,L"Top CPU and memory consumers"},
             {L"Attention",glyph::Bell,0,0,sys::dashboard::Attention,L"Memory, storage and battery warnings"},
-            {L"System trends",glyph::Cpu,0,3,0,L""},
+            {L"System trends",glyph::Cpu,0,4,0,L"Four charts"},
             {L"Session insight",glyph::Timer,3,2,0,L""},
             {L"Device readiness",glyph::Battery,5,2,0,L""}};
         const wchar_t* const detailNames[]={L"CPU",L"Memory",L"Network",L"Activity",L"Task progress",L"Power",L"Storage"};
@@ -567,6 +567,22 @@ void DrawHome(PageCtx& p) {
             const float startX=inlineChoices?box.left+184.f:box.left+8.f;
             const float startY=inlineChoices?box.top+10.f:box.top+32.f;
             const float cw=(box.right-8.f-startX-(choice.count-1)*4.f)/choice.count;
+            if(section==0){
+                using namespace cove::trends;
+                const wchar_t* labels[]={L"CPU",L"RAM",L"GPU",L"Disk",L"Net"};
+                const int count=VisibleCount(m.dashboardDetails);
+                const float cell=(box.right-8.f-startX-count*4.f)/(count+1);
+                for(int j=0;j<count;++j){
+                    const int k=Slot(m.dashboardTrends,j);
+                    if(chip(120+j,Rect(startX+j*(cell+4.f),startY,cell,26.f),labels[k],true))
+                        m.SetPref(m.dashboardTrends,L"CoveDashboardTrends",NextVisible(m.dashboardTrends,j,m.dashboardDetails));
+                    p.ui.Name(std::wstring(L"Change system chart ")+std::to_wstring(j+1)+L": "+labels[k]);
+                }
+                if(chip(124,Rect(startX+count*(cell+4.f),startY,cell,26.f),count==4?L"4 slots":L"3 slots",false))
+                    m.SetPref(m.dashboardDetails,L"CoveDashboardDetails",m.dashboardDetails^ThreeCharts);
+                p.ui.Name(L"Change number of charts",std::to_wstring(count));
+                continue;
+            }
             const int group=((1<<choice.count)-1)<<choice.first;
             for(int j=0;j<choice.count;++j){
                 const int k=choice.first+j,bit=1<<k;
@@ -585,6 +601,7 @@ void DrawHome(PageCtx& p) {
             m.SetPref(m.dashboardMask,L"CoveDashboardSections",7);
             m.SetPref(m.dashboardDetails,L"CoveDashboardDetails",127);
             m.SetPref(m.dashboardExtras,L"CoveDashboardExtras",0);
+            m.SetPref(m.dashboardTrends,L"CoveDashboardTrends",cove::trends::Default);
             m.dashboardInsights=false;
         }
         return;
@@ -593,7 +610,8 @@ void DrawHome(PageCtx& p) {
     const bool slim=Width(a)<580;
     auto card=[&](D2D1_RECT_F r){c.Fill(r,14,t.card);c.Stroke(r,14,t.hairTop.Alpha(.65f),1);};
     auto eyebrow=[&](std::wstring label,D2D1_RECT_F r){c.TextSp(label,r,Weight::Medium,10.5f,t.accentHi,1.35f);};
-    const float tools = (slim ? 104.f : 200.f) + (m.dashboardExtras ? 94.f : 0.f);
+    const int other=m.dashboardExtras & (sys::dashboard::Spotlight | sys::dashboard::Attention);
+    const float tools = (slim ? 104.f : 200.f) + (other ? 94.f : 0.f);
     const float modeWidth=m.contextualIsland?(std::min)(92.f,(std::max)(0.f,Width(a)-tools-4.f)):0.f;
     if(modeWidth>=58.f&&chip(90,Rect(a.left,a.top+2,modeWidth,27),L"My widgets")){
         m.SetPref(m.dashboardWorkspace,L"CoveDashboardWorkspace",1);
@@ -612,15 +630,16 @@ void DrawHome(PageCtx& p) {
         m.dashboardEdit=true;m.dashboardInsights=false;p.ui.Wake();return;
     }
     if(!slim&&chip(4,Rect(a.right-195,a.top+2,88,27),L"Edit island"))m.deskEditAsk=true;
-    if(m.dashboardExtras && chip(30,Rect(a.right-tools+2,a.top+2,88,27),m.dashboardInsights?L"Overview":L"Insights",m.dashboardInsights)){
+    if(other && chip(30,Rect(a.right-tools+2,a.top+2,88,27),m.dashboardInsights?L"Overview":L"Insights",m.dashboardInsights)){
         m.dashboardInsights=!m.dashboardInsights;p.ui.Wake();
     }
-    if (m.dashboardExtras && m.dashboardInsights) {
+    if (other && m.dashboardInsights) {
+        const float sectionTop=a.top+40;
         // An in-place disclosure keeps every hit target inside the compact drawer.
-        const bool both = m.dashboardExtras == (sys::dashboard::Spotlight | sys::dashboard::Attention);
+        const bool both = other == (sys::dashboard::Spotlight | sys::dashboard::Attention);
         const bool across = both && Width(a) >= 510;
         const float width = across ? (Width(a)-gap)*.5f : Width(a);
-        const auto box = Rect(a.left, a.top+40, width, 100);
+        const auto box = Rect(a.left, sectionTop, width, 100);
         const auto attention = !both ? box : across ? Rect(box.right+gap,box.top,width,100)
                                                    : Rect(box.left,box.bottom+gap,width,100);
         if (attention.bottom > a.bottom || width < 240) {
@@ -692,12 +711,12 @@ void DrawHome(PageCtx& p) {
         return;
     }
     const bool showSystem=(m.dashboardMask&1)!=0,showWork=(m.dashboardMask&2)!=0,showDevice=(m.dashboardMask&4)!=0;
-    const bool showCpu=(m.dashboardDetails&1)!=0,showRam=(m.dashboardDetails&2)!=0,showNet=(m.dashboardDetails&4)!=0;
+
     const bool showSession=(m.dashboardDetails&8)!=0,showTasks=(m.dashboardDetails&16)!=0;
     const bool showPower=(m.dashboardDetails&32)!=0,showDisk=(m.dashboardDetails&64)!=0;
     float top=a.top+34;
     float contentH=std::max(0.f,a.bottom-top-(showDevice?62.f:0.f));
-    float avail=std::min(contentH,slim&&showSystem&&showWork?430.f:showSystem&&showWork?204.f:showWork&&Width(a)>=430?112.f:showSystem?170.f:200.f);
+    float avail=std::min(contentH,slim&&showSystem&&showWork?430.f:showSystem&&showWork?204.f:showWork&&Width(a)>=430?112.f:showSystem?220.f:200.f);
     float leftW=slim||!showWork?Width(a):(Width(a)-gap)*.53f;
     float sysH=slim&&showWork?std::min(192.f,std::max(144.f,avail*.44f)):avail;
     auto system=Rect(a.left,top,leftW,sysH);
@@ -705,33 +724,35 @@ void DrawHome(PageCtx& p) {
     if(showSystem){
     card(system);
     eyebrow(L"SYSTEM TRENDS",Rect(system.left+13,system.top+9,Width(system)-26,18));
-    float sx=system.left+12, sy=system.top+34, metricW=(Width(system)-(showCpu&&showRam?34:24))/(showCpu&&showRam?2:1);
-    float metricsH=std::max(46.f,Height(system)-(showNet?96:46));
-    auto metric=[&](int id,const wchar_t* label,Hist& hist,int icon,float x){
-        auto r=Rect(x,sy,metricW,metricsH);
-        auto hit=p.ui.Button(Ui::Id("dash.metric",id),r);p.ui.Name(label);
-        if(hit.hover)c.Fill(r,9,t.accent.Alpha(.08f));
-        c.Icon(icon,{r.left+10,r.top+11},16,t.textDim);
-        c.Text(label,Rect(r.left+25,r.top,Width(r)-27,22),Weight::Medium,11,t.textDim);
-        c.Text(hist.Version()?w::Pct(hist.Last()):L"—",Rect(r.left+3,r.top+20,Width(r)-6,32),Weight::Semi,24,t.text);
-        if(hist.Version()&&Height(r)>67)w::Spark(c,Rect(r.left+3,r.top+54,Width(r)-6,Height(r)-58),hist.Values(),hist.Version(),1,t.accentHi,false);
-        else if(!hist.Version())c.Text(L"Collecting data",Rect(r.left+3,r.top+56,Width(r)-6,18),Weight::Regular,10.5f,t.textDim);
-        if(hit.clicked)p.wantPage=Model::kPgSystem;
-    };
-    if(showCpu)metric(0,L"CPU",m.cpuHist,glyph::Cpu,sx);
-    if(showRam)metric(1,L"MEMORY",m.ramHist,glyph::Ram,sx+(showCpu?metricW+10:0));
-    if(showNet){
-    c.Line({system.left+12,system.bottom-66},{system.right-12,system.bottom-66},t.line,1,false);
-    auto net=Rect(system.left+12,showCpu||showRam?system.bottom-60:system.top+40,Width(system)-24,48);
-    bool netData=m.downHist.Version()!=0;
-    auto link=p.ui.Button(Ui::Id("dash.network"),net);p.ui.Name(L"Network details");
-    c.Fill(net,8,link.hover?t.track:t.cardHi);
-    c.Icon(m.net.online?glyph::Wifi:glyph::Network,{net.left+17,(net.top+net.bottom)/2},18,t.accentHi);
-    auto netName=m.net.ssid.empty()?(netData?(m.net.online?L"Connected":L"Offline"):L"Network"):m.net.ssid;
-    c.Text(netName,Rect(net.left+34,net.top+2,Width(net)-42,19),Weight::Medium,12,t.text);
-    std::wstring rates=netData?L"↓ "+fmt::Rate(m.downHist.Last())+L"    ↑ "+fmt::Rate(m.upHist.Last()):L"Collecting traffic";
-    c.Text(rates,Rect(net.left+34,net.top+22,Width(net)-42,20),Weight::Regular,11,t.textDim);
-    if(link.clicked)p.wantPage=Model::kPgNetwork;
+    // One card, four chart slots. Only visible overview charts request GPU/disk
+    // sampling; the original Insights page remains for unrelated insights.
+    p.dashboardVisible |= sys::dashboard::Trends;
+    using namespace cove::trends;
+    const float innerW=(Width(system)-32.f)/2.f;
+    const float innerH=(Height(system)-40.f)/2.f;
+    const wchar_t* const labels[]={L"CPU",L"MEMORY",L"GPU",L"DISK",L"NETWORK"};
+    const int icons[]={glyph::Cpu,glyph::Ram,glyph::Gpu,glyph::Disk,glyph::Network};
+    const Hist* histories[]={&m.cpuHist,&m.ramHist,&m.gpuTrend,&m.diskTrend,&m.downHist};
+    const int count=VisibleCount(m.dashboardDetails);
+    for(int i=0;i<count;++i){
+        const int k=Slot(m.dashboardTrends,i);
+        const auto box=Rect(system.left+12.f+(i%2)*(innerW+8.f),system.top+32.f+(i/2)*(innerH+4.f),(count==3&&i==2)?innerW*2.f+8.f:innerW,innerH);
+        if(Width(box)<55.f||Height(box)<30.f)continue;
+        const Hist& h=*histories[k];
+        const bool valid=h.Version()!=0&&(k!=Gpu||m.PerformanceGpuValid())&&(k!=Disk||m.DashboardDrive().valid);
+        const auto id=k==Network?Ui::Id("dash.network"):Ui::Id("dash.metric",i);
+        const auto hit=p.ui.Button(id,box);
+        p.ui.Name(std::wstring(labels[k])+L" — open default performance manager");
+        if(hit.hover)c.Fill(box,8,t.accent.Alpha(.08f));
+        c.Icon(icons[k],{box.left+9,box.top+9},14,t.textDim);
+        c.Text(labels[k],Rect(box.left+21,box.top,Width(box)-22,18),Weight::Medium,10.5f,t.textDim);
+        const auto value=valid?(k==Network?fmt::Rate(h.Last()):w::Pct(h.Last())):L"—";
+        c.Text(value,Rect(box.left+3,box.top+16,Width(box)-6,26),Weight::Semi,k==Network?15.f:20.f,t.text);
+        if(valid&&Height(box)>=48.f){
+            const float scale=k==Network?(std::max)(h.Max(),65536.f):1.f;
+            w::Spark(c,Rect(box.left+3,box.top+42,Width(box)-6,Height(box)-45),h.Values(),h.Version(),scale,t.accentHi,false);
+        }
+        if(hit.clicked){p.wantClose=true;m.performanceAction=1;}
     }
     }
     if(showWork){

@@ -1,3 +1,4 @@
+#include "text_entry.h"
 // The widgets page: a bento board of small, wide and large tiles that pack together with no holes.
 // They're arranged and added to in the studio: the same stage as the long pill's editor, the board over the wallpaper and a gallery of live previews popped out under it.
 // Everything here is Cove' own: nothing asks HaloBar for anything.
@@ -198,7 +199,8 @@ void SearchField(PageCtx& p, const D2D1_RECT_F& r) {
     constexpr int kSearchGlyph = 0xE8B6;
     bool clear = !m.faceQuery.empty();
     D2D1_RECT_F field = {r.left, r.top, r.right - (clear ? 30 : 0), r.bottom};
-    Ui::Hit h = ui.Button(Ui::Id("wg.search"), field);
+    const auto id=Ui::Id("wg.search");
+    Ui::Hit h=ui.Button(id,field);ui.MarkText(id);
     ui.Name(L"Search widgets", m.faceQuery);
     float rad = Height(r) / 2;
     c.Fill(r, rad, t.track.Alpha(0.7f));
@@ -206,9 +208,7 @@ void SearchField(PageCtx& p, const D2D1_RECT_F& r) {
     c.Icon(kSearchGlyph, {r.left + 15, (r.top + r.bottom) / 2}, 16, m.faceSearch ? t.accentHi : t.textDim);
     D2D1_RECT_F text = {r.left + 30, r.top, field.right - 8, r.bottom};
     if (m.faceSearch) {
-        float w = m.faceQuery.empty() ? 0 : c.TextOnce(m.faceQuery, text, Weight::Regular, 12, t.text); // typed text isn't cached
-        if (std::fmod(ui.Now(), 1.0) < 0.55) c.Line({text.left + w + 1.5f, r.top + 7}, {text.left + w + 1.5f, r.bottom - 7}, t.text, 1.5f); // caret
-        ui.KeepAlive();
+        cove::text_entry::Draw(ui,t,id,text,m.faceQuery,m.EditFor(Model::kTextWidgets),!m.textFocusSuspended,L"Search widgets",Weight::Regular,12);
         if (ui.In().pressed && !Inside(r, ui.In().mouse)) m.faceSearch = false; // clicked away: the search stays, the keyboard goes back
     } else {
         c.Text(clear ? m.faceQuery : L"Search widgets", text, Weight::Regular, 12, clear ? t.text : t.textLow);
@@ -313,6 +313,7 @@ void Board(PageCtx& p, const D2D1_RECT_F& view, const faces::Host& host, bool ed
     float scroll = Scroll(ui, editing ? "wg.studio.scroll" : "wg.scroll", editing ? studioScroll : boardScroll, view, content);
     auto home = [&](const Cell& g) { return Rect(g.x * (cw + kGap), g.y * (kCellH + kGap), g.w * cw + (g.w - 1) * kGap, g.h * kCellH + (g.h - 1) * kGap); }; // from the board's corner, before scrolling
     c.PushClip(tiles);
+    bool credited=false;
     int picked = -1, removed = -1, sized = -1, sizeTo = 0, moved = -1, moveTo = 0;
     bool right = false;
     for (int i = 0; i < (int)order.size(); ++i) {
@@ -327,10 +328,13 @@ void Board(PageCtx& p, const D2D1_RECT_F& view, const faces::Host& host, bool ed
         int size = SizeOf(m, kind);
         w::Card(ui, t, r, kRadius);
         DrawFace(c, t, kind, r, host);
-        if (host.wxValid && weather_credit::Face(f.key)) {
+        if (!credited && host.wxValid && weather_credit::Face(f.key)) {
             const D2D1_RECT_F credit=Rect(r.left+10,r.bottom-17,Width(r)-20,14);
             const bool visible=credit.top>=tiles.top && credit.bottom<=tiles.bottom && credit.left>=tiles.left && credit.right<=tiles.right;
-            weather_credit::Link(ui, Ui::Id("wg.weather.credit",kind), credit, t.accentHi, !editing && visible, 10.f, Align::Right);
+            if(visible){
+                weather_credit::Link(ui,Ui::Id("wg.weather.credit",kind),credit,t.textDim,!editing,11.f,Align::Right);
+                credited=true;
+            }
         }
         if (!editing) {
             D2D1_RECT_F cardHit{(std::max)(r.left,tiles.left),(std::max)(r.top,tiles.top),(std::min)(r.right,tiles.right),(std::min)(r.bottom,tiles.bottom)};

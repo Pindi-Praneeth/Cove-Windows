@@ -34,7 +34,7 @@ namespace gfx {
 bool Init(const std::wstring& fontDir); // factories + bundled fonts, call once after CoInitialize
 void Shutdown();
 void Settle(ID3D11Device* d); // before a device goes: finish its work and let the driver drop its scratch memory
-void GiveBack(); // freed heap and idle pages back to windows; only when nothing is animating, it costs page faults after
+void GiveBack(); // decommit freed heap; evict working-set pages only under memory constraints
 ID2D1Factory3* D2D();
 IDWriteFactory5* DWrite();
 IWICImagingFactory* Wic();
@@ -88,12 +88,13 @@ public:
     void FillH(const D2D1_RECT_F& r, float radius, Color left, Color right);
 
     void Text(const std::wstring& s, const D2D1_RECT_F& r, Weight w, float size, Color c, Align a = Align::Left, const std::wstring* spoken=nullptr);
+    void DrawTextOnce(IDWriteTextLayout* layout,D2D1_POINT_2F origin,Color color) { if(layout)rt->DrawTextLayout(origin,layout,Brush(color),D2D1_DRAW_TEXT_OPTIONS_CLIP); }
     float TextOnce(const std::wstring& s, const D2D1_RECT_F& r, Weight w, float size, Color c); // never cached (secrets); returns the drawn width
     float Measure(const std::wstring& s, Weight w, float size); // a single line's width in dips, from the same cached layouts Text draws
     void TextIn(const std::wstring& s, const D2D1_RECT_F& r, IDWriteTextFormat* f, Color c); // in a format of its own, such as a clock face
     float MeasureIn(const std::wstring& s, IDWriteTextFormat* f, float size);
     void TextSp(const std::wstring& s, const D2D1_RECT_F& r, Weight w, float size, Color c, float spacing, Align a = Align::Left);
-    void Icon(int glyph, D2D1_POINT_2F center, float size, Color c, bool filled = false);
+    void Icon(int glyph, D2D1_POINT_2F center, float size, Color c, bool filled = false,float motion=0.f);
 
     void Image(ID2D1Bitmap* bmp, const D2D1_RECT_F& r, float radius, float opacity = 1); // cover fit, rounded
     void Art(ID2D1Bitmap* bmp, ID2D1Bitmap* backdrop, const D2D1_RECT_F& r, float radius, float opacity = 1); // square art fills, wide art shown whole over backdrop
@@ -101,6 +102,11 @@ public:
     void TurnArt(ID2D1Bitmap* bmp, ID2D1Bitmap* backdrop, const D2D1_RECT_F& r, float radius, float phase, float opacity=1.f);
     void PushClip(const D2D1_RECT_F& r);
     void PopClip();
+    // Borrow the same cached layout as Text for a single frame's hit tests.
+    IDWriteTextLayout* LineLayout(const std::wstring& text,Weight w,float size,float width,float height) {
+        auto* f=gfx::TextFmt(w,size,Align::Left);
+        return f?Layout(text,f,width,height,0):nullptr;
+    }
 
 private:
     struct TextLay {

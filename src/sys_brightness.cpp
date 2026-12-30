@@ -1,4 +1,5 @@
 #include "sys.h"
+#include "brightness_request_policy.h"
 
 #include <oleauto.h>
 #include <wbemidl.h>
@@ -6,6 +7,7 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <chrono>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -17,6 +19,7 @@ namespace {
 
 constexpr long kWmiMs = 5000;  // enum Next timeout, ms
 constexpr int kSetSec = 1;  // WmiSetBrightness timeout arg, seconds
+constexpr auto kConfirmQuiet=std::chrono::milliseconds(kSetSec*1000+100); // allow provider transition; verify once after a rapid burst
 constexpr WPARAM kNone = static_cast<WPARAM>(-1);  // posted when level unknown
 
 class Bstr {  // raii bstr, wmi wants BSTR not wchar_t*
@@ -67,6 +70,7 @@ struct Bright::Impl {
     HWND readHwnd = nullptr;
     UINT readMsg = 0;
     std::optional<int> setReq;  // latest only, older sets coalesced
+    cove::brightness::LatestRequest request; // guarded by m
 
     ComPtr<IWbemServices> svc;  // worker thread only from here down
     bool connFail = false;
@@ -90,11 +94,14 @@ struct Bright::Impl {
 
     void Run() {
         const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // com is per thread; mta needs no pump
+        cove::brightness::ConfirmationWindow confirmation; // worker-only, survives read-only request churn
+        using ConfirmClock=cove::brightness::ConfirmationWindow::Clock;
         for (;;) {
             bool doRead = false;
             HWND notify = nullptr;
             UINT msg = 0;
             std::optional<int> value;
+            UINT_PTR ticket=0;
             {
                 std::unique_lock<std::mutex> lock(m);
                 cv.wait(lock, [this] { return stop || readReq || setReq.has_value(); });  // predicate handles spurious wakes
@@ -105,21 +112,67 @@ struct Bright::Impl {
                 readReq = false;
                 value = setReq;
                 setReq.reset();
+                ticket=request.Current();
             }
             try {
-                if (value) WriteLvl(*value);  // write first so read reflects it
+                if (value) {
+                    WriteLvl(*value); // act promptly; postpone only the confirmation
+                    confirmation.Wrote(ConfirmClock::now(),kConfirmQuiet);
+                }
                 if (doRead) {
+                    {
+                        std::unique_lock<std::mutex> lock(m);
+                        // New writes can interrupt and start immediately. A
+                        // new read-only request reuses the same deadline.
+                        if(!confirmation.Ready(ConfirmClock::now()))
+                            cv.wait_until(lock,confirmation.Deadline(),[&]{return stop||!request.Accepts(ticket);});
+                        if (stop) break;
+                        if (!request.Accepts(ticket)) continue; // latest request inherits any remaining wait
+                    }
                     const int pct = ReadLvl();
                     const WPARAM wp = pct < 0 ? kNone : static_cast<WPARAM>(pct);
-                    if (notify && IsWindow(notify)) PostMessageW(notify, msg, wp, 0);  // result back to ui via wparam
+                    Publish(notify,msg,ticket,wp);
                 }
             } catch (...) {
                 OutputDebugStringW(L"[sys] brightness worker error\n");
+                if(doRead)Publish(notify,msg,ticket,kNone);
             }
         }
         inSig.Reset();  // release com objects before uninit
         svc.Reset();
         if (SUCCEEDED(co)) CoUninitialize();  // only balance a successful init
+    }
+
+    void Publish(HWND to, UINT msg, UINT_PTR ticket, WPARAM value) {
+        // Even if a valid reply is already queued before a newer operation,
+        // the UI checks its generation again before applying it.
+        std::lock_guard<std::mutex> lock(m);
+        if(!stop && request.Accepts(ticket) && to && IsWindow(to))
+            PostMessageW(to,msg,value,static_cast<LPARAM>(ticket));
+    }
+
+    UINT_PTR Queue(HWND to,UINT msg,std::optional<int> value) {
+        UINT_PTR ticket=0;
+        try {
+            {
+                std::lock_guard<std::mutex> lock(m);
+                ticket=request.Begin();
+                readReq=true;
+                readHwnd=to;
+                readMsg=msg;
+                if(value)setReq=*value;
+                Spawn();
+            }
+            cv.notify_one();
+        } catch (...) {
+            OutputDebugStringW(L"[sys] brightness queue failed\n");
+            {
+                std::lock_guard<std::mutex> lock(m);
+                if(request.Accepts(ticket)){readReq=false;setReq.reset();}
+            }
+            Publish(to,msg,ticket,kNone);
+        }
+        return ticket;
     }
 
     bool Connect() {
@@ -225,38 +278,16 @@ Bright::Bright() {
 
 Bright::~Bright() = default;
 
-void Bright::ReadAsync(HWND notify, UINT msg) {
-    try {
-        if (!impl) {
-            if (notify && IsWindow(notify)) PostMessageW(notify, msg, kNone, 0);  // still reply so ui stops waiting
-            return;
-        }
-        {
-            std::lock_guard<std::mutex> lock(impl->m);
-            impl->readReq = true;  // repeated reads collapse into one
-            impl->readHwnd = notify;
-            impl->readMsg = msg;
-            impl->Spawn();
-        }
-        impl->cv.notify_one();
-    } catch (...) {
-        OutputDebugStringW(L"[sys] Brightness::ReadAsync failed\n");
-        if (notify && IsWindow(notify)) PostMessageW(notify, msg, kNone, 0);
-    }
+UINT_PTR Bright::ReadAsync(HWND notify, UINT msg) {
+    if(impl)return impl->Queue(notify,msg,std::nullopt);
+    if(notify&&IsWindow(notify))PostMessageW(notify,msg,kNone,0);
+    return 0;
 }
 
-void Bright::Set(int percent) {
-    try {
-        if (!impl) return;
-        {
-            std::lock_guard<std::mutex> lock(impl->m);
-            impl->setReq = std::clamp(percent, 0, 100);  // overwrite pending, slider drags spam this
-            impl->Spawn();
-        }
-        impl->cv.notify_one();  // wake worker after lock released
-    } catch (...) {
-        OutputDebugStringW(L"[sys] Brightness::Set failed\n");
-    }
+UINT_PTR Bright::Set(int percent,HWND notify,UINT msg) {
+    if(impl)return impl->Queue(notify,msg,std::clamp(percent,0,100));
+    if(notify&&IsWindow(notify))PostMessageW(notify,msg,kNone,0);
+    return 0;
 }
 
 }

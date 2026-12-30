@@ -1,3 +1,4 @@
+#include "text_entry.h"
 // The games page: the game being played or the last one with how it went, the games found on this pc with the time spent in
 // each, and how detection, its pills and its sounds behave. Its settings live here, not in cove' settings: they're about this page.
 #include <windows.h>
@@ -383,7 +384,8 @@ void Settings(PageCtx& p, const D2D1_RECT_F& r) {
         D2D1_RECT_F box = Rect(in.right - boxW, mid - kPhraseBoxH / 2, boxW, kPhraseBoxH);
         float wakeW = c.Measure(L"Astra", Weight::Medium, kPhraseBig) + 2;
         c.Text(L"Astra", Rect(box.left - kPhraseGap - wakeW, box.top, wakeW, kPhraseBoxH), Weight::Medium, kPhraseBig, live ? t.accentHi : t.textLow); // fixed: the word that wakes it
-        Ui::Hit h = live && !editing ? ui.Button(Ui::Id("gm.clip.phrase"), box) : Ui::Hit{};
+        const auto id=Ui::Id("gm.clip.phrase");
+        Ui::Hit h=live?ui.Button(id,box):Ui::Hit{};if(live)ui.MarkText(id);
         float hov = ui.Smooth(Ui::Id("gm.clip.phrase.h"), h.hover ? 1.0f : 0, 16);
         if (editing) {
             c.Fill(box, 9, t.track.Mix(t.cardHi, 0.5f));
@@ -392,10 +394,10 @@ void Settings(PageCtx& p, const D2D1_RECT_F& r) {
         } else if (hov > 0.002f) {
             c.Fill(box, 9, t.track.Alpha(0.8f * hov));
         }
-        bool caret = editing && (int)(ui.Now() * 2) % 2 == 0;
-        c.Text(words + (caret ? L"|" : L""), Rect(box.left + kPhrasePad, box.top, boxW - kPhrasePad, kPhraseBoxH), Weight::Medium, kPhraseBig, live ? t.text : t.textLow);
+        if(editing)cove::text_entry::Draw(ui,t,id,Rect(box.left+kPhrasePad,box.top,boxW-kPhrasePad,kPhraseBoxH),m.fieldEdit,m.EditFor(Model::kFieldClipPhrase),!m.textFocusSuspended,L"",Weight::Medium,kPhraseBig);
+        else c.Text(words,Rect(box.left+kPhrasePad,box.top,boxW-kPhrasePad,kPhraseBoxH),Weight::Medium,kPhraseBig,live?t.text:t.textLow);
         if (!editing && live) c.Line({box.left + kPhrasePad, box.bottom - 5}, {box.right - kPhrasePad, box.bottom - 5}, t.textLow.Alpha(0.5f + 0.5f * hov), 1); // can be changed
-        if (h.clicked) m.field = Model::kFieldClipPhrase, m.fieldEdit = tail;
+        if(h.clicked&&!editing){m.field=Model::kFieldClipPhrase;m.fieldEdit=tail;m.ResetTextEdit();}
         ui.Name(L"Phrase: " + m.clipPhrase);
         y += kPhraseRowH;
     }
@@ -466,9 +468,8 @@ void NameField(Ui& ui, const Theme& t, Model& m, const D2D1_RECT_F& r) { // the 
     Canvas& c = ui.C();
     c.Fill(r, 7, t.track.Mix(t.cardHi, 0.5f));
     c.Stroke(r, 7, t.accent.Alpha(0.8f), 1);
-    bool caret = (int)(ui.Now() * 2) % 2 == 0;
-    c.Text(m.fieldEdit + (caret ? L"|" : L""), {r.left + 6, r.top, r.right - 6, r.bottom}, Weight::Medium, 13, t.text);
-    ui.KeepAlive();
+    const auto id=Ui::Id("gm.name.field");ui.Button(id,r);ui.MarkText(id);
+    cove::text_entry::Draw(ui,t,id,Inset(r,6,0),m.fieldEdit,m.EditFor(Model::kFieldGameName),!m.textFocusSuspended,L"Game name",Weight::Medium,13);
 }
 
 bool HoldRemove(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r) { // fills red while held, fires when full

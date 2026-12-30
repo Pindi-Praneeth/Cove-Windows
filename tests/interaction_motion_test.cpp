@@ -1,4 +1,5 @@
 #include "interaction_motion.h"
+#include "icon_motion.h"
 #include "drawer_corner_policy.h"
 #include <cassert>
 #include <cmath>
@@ -58,5 +59,12 @@ int main(){
             assert(pixels*(1.f-std::cos(3.14159265f/(4.f*n)))<=.101f);
         }
     }
-    std::puts("Reversible tab motion, close delays, detached island crossing and DPI rim guard passed");
+    float roll=0.f;
+    for(int k=0;k<=100;++k){
+        const float p=k/100.f;const float next=cove::icon_motion::DateRoll(p);
+        assert(next>=roll&&next>=0.f&&next<=1.f);roll=next;
+    }
+    assert(cove::icon_motion::DateRoll(-1)==0.f&&roll==1.f);
+    assert(cove::icon_motion::DateRoll(.5f)==.5f);
+    std::puts("Reversible tab motion, date roll, close delays, detached island crossing and DPI rim guard passed");
 }

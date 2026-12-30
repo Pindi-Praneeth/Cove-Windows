@@ -25,6 +25,7 @@ void UpdatePins(bool close);
 void SyncPinAppearance(const Model&); // cheap event-driven appearance invalidation
 bool WatchGames();
 void Workspace(Model &, int, int);
+void PerformanceManager(Model&, HWND, int action);
 inline constexpr unsigned WorkspaceMessage = 0x8000 + 129;
 void Leave(Model &);
 bool SceneActive();

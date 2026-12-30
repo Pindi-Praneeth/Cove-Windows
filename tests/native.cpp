@@ -4,6 +4,7 @@
 #include "screen_time_file.h"
 #include "completion_fx.h"
 #include "pages.h"
+#include "text_entry.h"
 #include "page_sheet.h"
 #include "device_sheet_layout.h"
 #include "cove_landscape.h"
@@ -11,6 +12,8 @@
 #include "settings_search.h"
 #include "app_icons.h"
 #include "drawer.h"
+#include "find_shortcut.h"
+#include "find_icons.h"
 #include "drawer_corner_policy.h"
 #include "deskpill.h"
 #include "stage.h"
@@ -36,7 +39,14 @@
 namespace sys {
 std::map<std::wstring, int> nums;
 std::map<std::wstring, std::wstring> texts;
+bool failShortcutSave=false;
+unsigned shortcutSaveAttempts=0;
 void SaveText(const wchar_t *k, const std::wstring &s) { texts[k] = s; }
+bool TrySaveText(const wchar_t *k, const std::wstring &s) {
+    if(wcscmp(k,L"CoveLaunchLinks")==0)++shortcutSaveAttempts;
+    if(failShortcutSave&&wcscmp(k,L"CoveLaunchLinks")==0)return false;
+    texts[k]=s;return true;
+}
 std::wstring ReadText(const wchar_t *k) { return texts[k]; }
 void SaveNum(const wchar_t *k, int n) { nums[k] = n; }
 int ReadNum(const wchar_t *k, int n) { return nums.count(k) ? nums.at(k) : n; }
@@ -1037,6 +1047,108 @@ struct IslandChecks {
     }
 };
 
+int FieldLayoutChecks(){
+    constexpr UINT width=200,height=92;
+    ComPtr<IWICBitmap> bmp;
+    HR(gfx::Wic()->CreateBitmap(width,height,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bmp));
+    ComPtr<ID2D1RenderTarget> rt;
+    HR(gfx::D2D()->CreateWicBitmapRenderTarget(bmp.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96.f,96.f),&rt));
+    Canvas c(rt.Get());Ui ui;Theme t=Theme::From(Seed{});cove::FindEdit edit;
+    auto frame=[&](double seconds,bool active,bool calm){
+        c.NewFrame();rt->BeginDraw();rt->Clear(Color::Rgb(0).D2D());ui.Begin(c,Input{},.016f,seconds,calm);
+        const auto id=Ui::Id("test.caret");ui.Button(id,Rect(12,10,164,46));
+        cove::text_entry::Draw(ui,t,id,Rect(22,10,144,46),L"",edit,active,L"",Weight::Regular,16.f,Color::Rgb(0xffffff));
+        ui.End();return SUCCEEDED(rt->EndDraw());
+    };
+    auto pixels=[&](int& lo,int& hi,int& left,int& right){
+        std::vector<BYTE> raw(width*height*4);WICRect all{0,0,static_cast<INT>(width),static_cast<INT>(height)};
+        if(FAILED(bmp->CopyPixels(&all,width*4,static_cast<UINT>(raw.size()),raw.data())))return false;
+        lo=static_cast<int>(height);hi=-1;left=static_cast<int>(width);right=-1;
+        for(UINT y=0;y<height;++y)for(UINT x=0;x<width;++x){
+            if(raw[(y*width+x)*4+2]<=48)continue;
+            lo=(std::min)(lo,static_cast<int>(y));hi=(std::max)(hi,static_cast<int>(y));
+            left=(std::min)(left,static_cast<int>(x));right=(std::max)(right,static_cast<int>(x));
+        }
+        return true;
+    };
+    int lo=0,hi=0,left=0,right=0;
+    CHECK(frame(2.,true,false)&&pixels(lo,hi,left,right));
+    CHECK(hi>=lo&&hi-lo+1<=20&&lo>18&&hi<48&&left>=21&&right-left+1<=2);
+    CHECK(!ui.Ambient()); // blinking is one deadline, not a 30-fps ambient loop
+    const unsigned blink=GetCaretBlinkTime();
+    if(blink&&blink!=INFINITE&&blink<10000){
+        CHECK(ui.CaretWakeMs()>0);
+        CHECK(frame(2.+double(blink)*.0015,true,false)&&pixels(lo,hi,left,right)&&hi<lo);
+    }
+    CHECK(frame(20.,false,false)&&pixels(lo,hi,left,right)&&hi<lo&&!ui.CaretWakeMs());
+    CHECK(frame(21.,true,true)&&pixels(lo,hi,left,right)&&hi>=lo&&!ui.CaretWakeMs());
+    return 0;
+}
+int WeatherStatusChecks(){
+    constexpr UINT width=430,height=300;
+    ComPtr<IWICBitmap> bmp;
+    HR(gfx::Wic()->CreateBitmap(width,height,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bmp));
+    ComPtr<ID2D1RenderTarget> rt;
+    HR(gfx::D2D()->CreateWicBitmapRenderTarget(bmp.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96.f,96.f),&rt));
+    Canvas c(rt.Get());c.Listen(true);Theme t=Theme::From(Seed{});
+    faces::Host host{};host.wxValid=true;host.wxCode=45;host.tempC=1;host.place=L"Synthetic city";
+    for(const auto dims:{std::pair{148.f,100.f},std::pair{216.f,148.f},std::pair{320.f,216.f}}){
+        const auto tile=Rect(10,10,dims.first,dims.second);
+        c.NewFrame();rt->BeginDraw();rt->Clear(t.bg.D2D());
+        faces::Draw(c,t,faces::Find("wx.status"),1,tile,host);
+        HR(rt->EndDraw());
+        const auto& words=c.Words();
+        const Canvas::Word* temp=nullptr;const Canvas::Word* fog=nullptr;const Canvas::Word* place=nullptr;const Canvas::Word* icon=nullptr;
+        int icons=0;
+        for(const auto& word:words){
+            if(word.glyph==glyph::Fog){icon=&word;++icons;}
+            if(word.text==L"1°")temp=&word;
+            if(word.text.starts_with(L"Fog"))fog=&word;
+            if(word.text==host.place)place=&word;
+            CHECK(word.r.left>=tile.left&&word.r.right<=tile.right+.01f&&word.r.top>=tile.top&&word.r.bottom<=tile.bottom+.01f);
+        }
+        CHECK(temp&&fog&&place&&icon&&icons==1);
+        CHECK(place->r.bottom<=temp->r.top&&temp->r.right<icon->r.left&&icon->r.bottom<=fog->r.top);
+    }
+    return 0;
+}
+
+int CalendarWeatherRowChecks(M& m,Config& cfg){
+    const auto oldWx=m.wx;const bool oldWeather=cfg.weather,oldForecast=m.calForecast,oldFresh=m.calFresh,
+        oldAgenda=m.calAgenda,oldLinks=m.calLinks;const int oldFahr=m.fahr;
+    cfg.weather=true;m.wx.valid=true;m.wx.code=45;m.wx.tempC=1;m.wx.isDay=true;m.wx.nDays=1;m.fahr=0;
+    m.calForecast=false;m.calAgenda=false;m.calLinks=false;m.calFresh=true;
+    for(const UINT w:{900u,400u}){
+        const UINT h=w==900?480u:730u;
+        ComPtr<IWICBitmap> bmp;
+        HR(gfx::Wic()->CreateBitmap(w,h,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bmp));
+        ComPtr<ID2D1RenderTarget> rt;
+        HR(gfx::D2D()->CreateWicBitmapRenderTarget(bmp.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96.f,96.f),&rt));
+        Canvas c(rt.Get());c.Listen(true);Ui ui;Theme t=Theme::From(Seed{});
+        rt->BeginDraw();rt->Clear(t.bg.D2D());ui.Begin(c,Input{},.016f,2.);
+        PageCtx p{ui,m,t,t,nullptr,nullptr,1,Rect(10,10,static_cast<float>(w)-20,static_cast<float>(h)-20)};
+        DrawCalendar(p,1);ui.End();HR(rt->EndDraw());
+        const Canvas::Word *icon=nullptr,*temp=nullptr,*fog=nullptr,*credit=nullptr;
+        for(const auto& word:c.Words()){
+            if(word.glyph==glyph::Fog)icon=&word;
+            if(word.text==L"1\u00b0")temp=&word;
+            if(word.text==L"Fog")fog=&word;
+            if(word.text==L"Open-Meteo")credit=&word;
+        }
+        CHECK(icon&&temp&&fog&&credit);
+        CHECK(std::fabs((icon->r.top+icon->r.bottom)-(temp->r.top+temp->r.bottom))<.1f);
+        CHECK(icon->r.top>=temp->r.top&&icon->r.bottom<=temp->r.bottom&&temp->r.bottom<=credit->r.top);
+        CHECK(temp->r.right<=fog->r.left);
+        if(w==900)CHECK(SaveBitmap(bmp.Get(),w,h,L"build\\900-CalendarWeatherRow.png")==0);
+    }
+    m.wx=oldWx;cfg.weather=oldWeather;m.calForecast=oldForecast;m.calFresh=oldFresh;
+    m.calAgenda=oldAgenda;m.calLinks=oldLinks;m.fahr=oldFahr;
+    puts("Calendar forecast row icon aligned above attribution at wide and narrow widths");
+    return 0;
+}
 int HeaderMotionChecks(M& m){
     ComPtr<IWICBitmap> bitmap;
     HR(gfx::Wic()->CreateBitmap(960,400,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bitmap));
@@ -1060,12 +1172,51 @@ int HeaderMotionChecks(M& m){
             for(const auto& hit:ui.Items())if(hit.id==Ui::Id("cv.nav",id)){++count;rect=hit.r;}
             CHECK(count==1&&Width(rect)>0&&Height(rect)>0);hits.push_back(rect);
         }
+        for(auto extra:{Ui::Id("cv.h",2),Ui::Id("cv.nav",M::kPgLinks)}){
+            int count=0;D2D1_RECT_F rect{};
+            for(const auto& hit:ui.Items())if(hit.id==extra){++count;rect=hit.r;}
+            CHECK(count==1&&Width(rect)>0&&Height(rect)>0);hits.push_back(rect);
+        }
         for(size_t a=0;a<hits.size();++a)for(size_t b=a+1;b<hits.size();++b)
             CHECK(std::min(hits[a].right,hits[b].right)<=std::max(hits[a].left,hits[b].left)+.05f||
                   std::min(hits[a].bottom,hits[b].bottom)<=std::max(hits[a].top,hits[b].top)+.05f);
     }
     m.sideNav=old;
-    puts("Six real navigation button hit rectangles remained unique and disjoint on reversible slide");
+    // Real drawing path: one click starts only one finite cue, all hitboxes and
+    // the render target transform remain unchanged; calm mode skips the cue.
+    {
+        Ui cueUi;
+        const auto gear=Ui::Id("native.motion.gear"),wifi=Ui::Id("native.motion.wifi");
+        auto draw=[&](double now,uint32_t fire,bool calm){
+            target->BeginDraw();target->Clear(theme.bg.D2D());
+            cueUi.Begin(canvas,Input{},.016f,now,calm);
+            if(fire)cueUi.Fire(fire);
+            w::IconBtn(cueUi,theme,gear,{70,45},36,glyph::Settings,18);
+            w::IconBtn(cueUi,theme,wifi,{130,45},36,glyph::Wifi,18);
+            const bool busy=cueUi.Busy();
+            cueUi.End();if(FAILED(target->EndDraw()))return 2;
+            return busy?1:0;
+        };
+        CHECK(draw(10,gear,false)==1);
+        CHECK(draw(10.11,0,false)==1);
+        CHECK(cueUi.Items().size()==2&&cueUi.HitAt({70,45})==gear&&cueUi.HitAt({130,45})==wifi);
+        CHECK(SaveBitmap(bitmap.Get(),960,400,L"build\\MotionCueMid.png")==0);
+        CHECK(draw(10.23,0,false)==0);
+        CHECK(draw(11,gear,true)==1); // Fire itself requests one frame, not a cue.
+        CHECK(draw(11.05,0,true)==0);
+        CHECK(draw(12,wifi,false)==1); // input frame, not a motion cue
+        CHECK(draw(12.05,0,false)==0); // Wi-Fi has no extra animation frames
+        CHECK(draw(12.1,gear,false)==1); // gear still turns
+        CHECK(draw(12.2,0,false)==1);
+        CHECK(draw(12.33,0,false)==0);
+        for(int g:{glyph::Wifi,glyph::WifiOff,glyph::Bluetooth,glyph::BluetoothOff,glyph::Network,glyph::Tune}){
+            cueUi.Begin(canvas,Input{},.016f,13.);
+            CHECK(w::IconCue(cueUi,g,gear,true)<0.f);
+            CHECK(!cueUi.Busy());
+            cueUi.End();
+        }
+    }
+    puts("Six real navigation button hit rectangles and bounded icon cues passed");
     return 0;
 }
 
@@ -1092,7 +1243,7 @@ int Render(M &m, int id, UINT w, UINT h, const wchar_t *variant = nullptr, int s
     const bool sourceHover=variant&&std::wstring(variant).starts_with(L"FinalMediaSourceHover");
     const bool systemActions=variant&&std::wstring(variant)==L"SystemActionsReview";
     if(themes||nowMedia||systemActions||mediaReview)c.Listen(true);
-    if(systemActions)ui.Listen(true);
+    if(systemActions||id==M::kPgLinks)ui.Listen(true);
     const auto savedTiles=m.tiles;
     if(id==M::kPgClassic && m.dashboardInsights)ui.Listen(true);
     rt->BeginDraw();
@@ -1119,7 +1270,15 @@ int Render(M &m, int id, UINT w, UINT h, const wchar_t *variant = nullptr, int s
     else if(id==M::kPgNetwork)DrawNet(p);
     else
         cove::Page(p, id);
+    if(id==M::kPgLinks){
+        const bool opened=variant&&std::wstring(variant)==L"LaunchOpen";
+        if(opened)CHECK(p.wantClose&&p.wantWebUri==m.launchLinks.front().url);
+        else CHECK(p.wantWebUri.empty());
+    }
     ui.End(); // Commit nextHits before inspecting registered controls.
+    if(id==M::kPgLinks)CHECK(std::none_of(ui.Items().begin(),ui.Items().end(),[](const auto& hit){
+        return hit.id==Ui::Id("launch.up")||hit.id==Ui::Id("launch.down");
+    }));
     if(variant&&(std::wstring(variant)==L"QuickEditEnterFrame"||std::wstring(variant)==L"QuickEditDoneFrame")){
         const bool enter=std::wstring(variant)==L"QuickEditEnterFrame";
         const bool oldEditorRow=std::any_of(ui.Items().begin(),ui.Items().end(),[](const auto& hit){return hit.id==Ui::Id("cv.action",450);});
@@ -1184,9 +1343,10 @@ int Render(M &m, int id, UINT w, UINT h, const wchar_t *variant = nullptr, int s
             CHECK(hit!=ui.Items().end()&&!hit->name.empty());
             if(i>=2)CHECK(hit->valueText.starts_with(L"Hold to "));
         }
-        if(m.contextualIsland&&m.tiles==M::DefaultTiles())for(int tile:{M::kTlSnip,M::kTlColor}){
-            const auto hit=std::find_if(ui.Items().begin(),ui.Items().end(),[&](const auto& item){return item.id==Ui::Id("tl.tile",tile);});
-            CHECK(hit!=ui.Items().end()&&Height(hit->r)<=48.1f);
+        if(m.contextualIsland){
+            const auto present=[&](uint32_t id){return std::any_of(ui.Items().begin(),ui.Items().end(),[&](const auto& item){return item.id==id;});};
+            CHECK(present(Ui::Id("tl.tile",M::kTlNight))&&present(Ui::Id("sys.action.display"))&&present(Ui::Id("sys.action.storage")));
+            CHECK(!present(Ui::Id("tl.tile",M::kTlSnip))&&!present(Ui::Id("tl.tile",M::kTlColor)));
         }
         // Verify hold-to-confirm independently without invoking any system power action.
         Ui holdUi;const auto hit=Rect(0,0,80,40);const auto key=Ui::Id("verify.power.hold");
@@ -1508,6 +1668,7 @@ int WidgetStudioMaterialChecks(M& m){
 // Exercise the same collection panel repeatedly with a live Ui, so Tab,
 // focus, scroll and activation carry across rendered frames.
 int CollectionChecks(M& m,int scale) {
+    ShelfEnter(m,true);
     constexpr UINT width=400,height=412;
     const UINT px=width*static_cast<UINT>(scale)/100,py=height*static_cast<UINT>(scale)/100;
     const float dpi=96.f*scale/100;
@@ -1517,10 +1678,11 @@ int CollectionChecks(M& m,int scale) {
     HR(gfx::D2D()->CreateWicBitmapRenderTarget(bmp.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),dpi,dpi),&rt));
     Theme theme=Theme::From(Seed{});
-    Canvas canvas(rt.Get());Ui ui;ui.Listen(true);ui.Keyboard(true);
-    auto draw=[&]{
-        rt->BeginDraw();rt->Clear(theme.bg.D2D());
-        ui.Begin(canvas,Input{},.016f,2.);
+    Canvas canvas(rt.Get());canvas.Listen(true);Ui ui;ui.Listen(true);ui.Keyboard(true);
+    double now=2.;
+    auto draw=[&](Input input=Input{}){
+        canvas.NewFrame();rt->BeginDraw();rt->Clear(theme.bg.D2D());
+        ui.Begin(canvas,input,.016f,now+=.016);
         PageCtx page{ui,m,theme,theme,nullptr,nullptr,1,{18,70,width-18.f,height-18.f}};
         DrawShelf(page);
         ui.DrawFocus(theme.accent,theme.bg);
@@ -1541,11 +1703,24 @@ int CollectionChecks(M& m,int scale) {
     // layout test covers the breakpoint maths; this checks native controls,
     // keyboard activation and all labels in the narrower panel at each DPI.
     HR(draw());
+    CHECK(find(Ui::Id("sh.views",0))&&find(Ui::Id("sh.views",1))&&find(Ui::Id("sh.capture")));
+    CHECK(find(Ui::Id("sh.views",0))->name==L"Saved"&&find(Ui::Id("sh.views",1))->name==L"Clipboard");
+    const auto* clipboard=find(Ui::Id("sh.views",1));const auto* saved=find(Ui::Id("sh.views",0));
+    CHECK(clipboard->on&&!saved->on&&clipboard->r.right<=saved->r.left&&saved->r.right<=find(Ui::Id("sh.capture"))->r.left);
+    CHECK(std::abs((clipboard->r.left+saved->r.right)/2.f-width/2.f)<.1f);
+    ui.Fire(Ui::Id("sh.views",1));HR(draw());HR(draw());
+    CHECK(find(Ui::Id("sh.views",1))->on&&!find(Ui::Id("sh.new"))&&!find(Ui::Id("sh.scope.collection")));
+    ui.Fire(Ui::Id("sh.views",0));HR(draw()); // content and accessibility resolve on activation frame
+    CHECK(find(Ui::Id("sh.views",0))->on&&!find(Ui::Id("sh.views",1))->on&&!find(Ui::Id("sh.new"))&&find(Ui::Id("sh.scope.collection"))&&!find(Ui::Id("sh.capture")));
+    CHECK((ui.IconPhase(Ui::Id("sh.views",0))>=0.f)==!(m.reduceMotion||m.coveMotion==2||m.HighContrast()));
+    now+=.25;HR(draw());CHECK(ui.IconPhase(Ui::Id("sh.views",0))<0.f);
+    const auto* selectMode=find(Ui::Id("sh.select.mode"));CHECK(selectMode&&selectMode->name==L"Select cards by dragging");
+    CHECK(selectMode->r.right<=find(Ui::Id("sh.clear"))->r.left);
     const wchar_t* shelfFilters[]={L"All",L"Text",L"Links",L"Images",L"Files",L"Colors",L"Code"};
     for(int i=0;i<7;++i){
         const auto* chip=find(Ui::Id("sh.filter",i));
         CHECK(chip && chip->name==shelfFilters[i] && chip->role==Ui::Role::Toggle && chip->stop);
-        CHECK(Width(chip->r)-20.f>=canvas.Measure(shelfFilters[i],Weight::Medium,11.5f)+3.f);
+        CHECK(Width(chip->r)>=28.f&&Height(chip->r)>=24.f); // icon-only controls, accessible names unchanged
         CHECK(chip->r.left>=18.f && chip->r.right<=width-18.f);
         const auto* scope=find(Ui::Id("sh.scope.collection"));
         CHECK(scope && chip->r.bottom<=scope->r.top);
@@ -1554,11 +1729,33 @@ int CollectionChecks(M& m,int scale) {
             CHECK(prior->r.right<=chip->r.left || prior->r.bottom<=chip->r.top);
         }
         CHECK(tabTo(Ui::Id("sh.filter",i)));
-        ui.FireFocus();HR(draw());HR(draw());
-        CHECK(find(Ui::Id("sh.filter",i))->on);
+        ui.FireFocus();HR(draw()); // no second frame needed
+        CHECK(find(Ui::Id("sh.filter",i))->on&&shelfui::V().seenFilter==i);
+        for(int j=0;j<7;++j)CHECK(find(Ui::Id("sh.filter",j))->on==(j==i));
     }
-    CHECK(tabTo(Ui::Id("sh.filter",0)));ui.FireFocus();HR(draw());HR(draw());
+    CHECK(tabTo(Ui::Id("sh.filter",0)));ui.FireFocus();HR(draw());
     CHECK(find(Ui::Id("sh.filter",0))->on);
+    // Actual hover and accelerated nonsequential selection must never replace
+    // the card-count text with a category label or retain the old selection.
+    auto countWord=[&]()->const Canvas::Word*{
+        const auto count=shelfui::V().pinned.size()+shelfui::V().recent.size();
+        const auto label=std::to_wstring(count)+(count==1?L" card":L" cards");
+        for(const auto& word:canvas.Words())if(word.text==label)return &word;
+        return nullptr;
+    };
+    const auto* initialCount=countWord();CHECK(initialCount);
+    const auto countBounds=initialCount->r;
+    for(int i:{6,1,5,2,4,3,0}){
+        const auto* chip=find(Ui::Id("sh.filter",i));CHECK(chip);
+        Input hover{};hover.mouse={(chip->r.left+chip->r.right)/2,(chip->r.top+chip->r.bottom)/2};
+        HR(draw(hover));const auto* hoveredCount=countWord();CHECK(hoveredCount);
+        CHECK(hoveredCount->r.right==countBounds.right&&hoveredCount->r.top==countBounds.top);
+        CHECK(std::none_of(canvas.Words().begin(),canvas.Words().end(),[](const auto& word){return word.text.ends_with(L" filter");}));
+        shelfui::V().scroll=570.f;ui.Snap(Ui::Id("sh.scroll"),570.f);
+        ui.Fire(Ui::Id("sh.filter",i));HR(draw(hover));const auto* clickedCount=countWord();CHECK(clickedCount);
+        CHECK(clickedCount->r.right==countBounds.right&&clickedCount->r.top==countBounds.top&&shelfui::V().scroll==0.f);
+        for(int j=0;j<7;++j)CHECK(find(Ui::Id("sh.filter",j))->on==(j==i));
+    }
     ui.Fire(Ui::Id("sh.scope.collection"));HR(draw());HR(draw());
     std::set<uint32_t> seen;
     for(size_t pass=0;pass<=m.shelf.Collections().size();++pass){
@@ -1595,7 +1792,7 @@ int CollectionChecks(M& m,int scale) {
     CHECK(find(Ui::Id("sh.lib.next")));
     CHECK(tabTo(Ui::Id("sh.lib.done")));
     ui.FireFocus();HR(draw());HR(draw());
-    CHECK(find(Ui::Id("sh.new")) && !find(Ui::Id("sh.lib.done")));
+    CHECK(!find(Ui::Id("sh.new")) && !find(Ui::Id("sh.lib.done")) && find(Ui::Id("sh.scope.collection")));
     printf("Shelf keyboard coverage at %d%%: %zu collections, named actions and isolated scrolling passed\n",scale,seen.size());
     return 0;
 }
@@ -1604,7 +1801,7 @@ int CollectionChecks(M& m,int scale) {
 // No actual clipboard, external URLs, or user documents are touched.
 int ShelfCollectionStackChecks(M& m){
     CHECK(verification::Active()&&m.shelf.Items().empty());
-    auto& v=shelfui::V();v=shelfui::View{};
+    auto& v=shelfui::V();v=shelfui::View{};ShelfEnter(m,false); // explicit Saved fixture
     const auto work=m.shelf.AddCollection(L"Résumé fixtures");
     const auto dest=m.shelf.AddCollection(L"Video references");
     CHECK(work&&dest);
@@ -1627,11 +1824,11 @@ int ShelfCollectionStackChecks(M& m){
     HR(gfx::D2D()->CreateWicBitmapRenderTarget(bmp.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96.f,96.f),&rt));
     Canvas c(rt.Get());Theme t=Theme::From(Seed{});Ui ui;ui.Listen(true);
-    float currentWidth=static_cast<float>(width);double now=10.;
+    float currentWidth=static_cast<float>(width),currentHeight=static_cast<float>(height);double now=10.;
     auto frame=[&](Input input=Input{}){
         rt->BeginDraw();rt->Clear(t.bg.D2D());
         ui.Begin(c,input,.016f,now+=.016);
-        PageCtx page{ui,m,t,t,nullptr,nullptr,1,{18,70,currentWidth-18.f,height-18.f}};
+        PageCtx page{ui,m,t,t,nullptr,nullptr,1,{18,70,currentWidth-18.f,currentHeight-18.f}};
         DrawShelf(page);ui.End();return SUCCEEDED(rt->EndDraw());
     };
     auto find=[&](uint32_t id)->const Ui::Item*{for(const auto& item:ui.Items())if(item.id==id)return &item;return nullptr;};
@@ -1644,12 +1841,23 @@ int ShelfCollectionStackChecks(M& m){
         return frame(in)&&frame();
     };
     auto cardId=[](uint64_t id){return Ui::Id("sh.card",static_cast<int>(id));};
+    for(float w:{400.f,800.f}){
+        currentWidth=w;CHECK(frame());
+        const auto* source=find(Ui::Id("sh.scope.source"));CHECK(source);
+        const auto* search=find(Ui::Id("sh.search"));CHECK(search);
+        CHECK(Width(source->r)<=c.Measure(L"All apps  ▾",Weight::Medium,12)+21.f);
+        CHECK(Width(source->r)<Width(search->r));
+    }
+    currentWidth=static_cast<float>(width);
     for(size_t i=0;i<links.size();++i){
         const auto id=links[i];
         v.collection=work;v.sourceFilter=origins[i];v.filter=static_cast<int>(sys::ShelfKind::Link)+1;
         m.shelfQuery=L"CoveFixture"+std::to_wstring(i);
         CHECK(frame());
         const auto* visible=find(cardId(id));CHECK(visible);
+        const auto* open=find(Ui::Id("sh.open",static_cast<int>(id)));const auto* remove=find(Ui::Id("sh.x",static_cast<int>(id)));
+        CHECK(open&&remove&&open->name==L"Preview card"&&remove->name==L"Remove card"&&remove->r.right<=open->r.left&&open->r.bottom<=visible->r.bottom);
+        CHECK(click(open->id)&&v.preview==id);CHECK(click(Ui::Id("sh.pv.close"))&&!v.preview);visible=find(cardId(id));CHECK(visible);
         Input right{};right.rclick=true;right.mouse=point(visible->r);
         CHECK(frame(right)&&frame());
         CHECK(click(Ui::Id("sh.menu.row",1))&&v.libraryPanel==2&&v.moveCard==id);
@@ -1658,6 +1866,64 @@ int ShelfCollectionStackChecks(M& m){
         CHECK(m.shelf.Find(id)&&m.shelf.Find(id)->collection==dest&&v.focusCard==id&&find(cardId(id)));
         CHECK(v.toast.find(L"Moved to")!=std::wstring::npos);
     }
+    // A real pointer rectangle can gather cards without touching the clipboard,
+    // then Deselect or explicitly Pin. A cancellation preserves existing data.
+    v.collection=dest;v.sourceFilter.clear();v.filter=static_cast<int>(sys::ShelfKind::Link)+1;m.shelfQuery.clear();
+    CHECK(frame()&&frame());
+    auto rectangle=[&](D2D1_POINT_2F from,D2D1_POINT_2F to,bool cancel){
+        Input input{};input.mouse=input.pressPos=from;input.pressed=input.down=true;
+        if(!frame(input)||(!v.marquee.active&&!v.stackMarquee.active))return false;
+        input.pressed=false;input.mouse=to;if(!frame(input))return false;
+        if(cancel){input.rclick=true;if(!frame(input))return false;input.rclick=false;}
+        input.down=false;input.released=true;
+        return frame(input)&&frame();
+    };
+    const auto* firstLink=find(cardId(links[0]));const auto* secondLink=find(cardId(links[1]));
+    CHECK(firstLink&&secondLink);
+    const D2D1_POINT_2F linkFrom{(std::max)(firstLink->r.right,secondLink->r.right)+5,(std::max)(firstLink->r.bottom,secondLink->r.bottom)+4};
+    const D2D1_POINT_2F linkTo{(std::min)(firstLink->r.left,secondLink->r.left)+4,(std::min)(firstLink->r.top,secondLink->r.top)+4};
+    const auto priorCopy=m.shelfPaste,priorDrag=m.shelfDrag;
+    CHECK(rectangle(linkFrom,linkTo,true)&&v.selectedCards.empty()&&!v.marquee.active);
+    CHECK(rectangle(linkFrom,linkTo,false)&&v.selectedCards.size()==2&&v.selectedCards.contains(links[0])&&v.selectedCards.contains(links[1]));
+    CHECK(m.shelfPaste==priorCopy&&m.shelfDrag==priorDrag&&!v.preview);
+    CHECK(find(Ui::Id("sh.selection.pin"))&&find(Ui::Id("sh.selection.clear"))&&!find(Ui::Id("sh.clear")));
+    CHECK(click(Ui::Id("sh.selection.clear"))&&v.selectedCards.empty());
+    CHECK(rectangle(linkFrom,linkTo,false)&&click(Ui::Id("sh.selection.pin"))&&v.selectedCards.empty());
+    CHECK(m.shelf.Find(links[0])->pinned&&m.shelf.Find(links[1])->pinned);
+    for(auto id:links)m.shelf.Pin(id,false);
+    CHECK(frame());
+    // Select mode permits a start on actual content, not just a narrow gutter.
+    CHECK(click(Ui::Id("sh.select.mode"))&&v.selectMode);
+    firstLink=find(cardId(links[0]));secondLink=find(cardId(links[1]));CHECK(firstLink&&secondLink);
+    const D2D1_POINT_2F onCardFrom{(std::min)(firstLink->r.left,secondLink->r.left)+4,(std::min)(firstLink->r.top,secondLink->r.top)+4};
+    const D2D1_POINT_2F onCardTo{(std::max)(firstLink->r.right,secondLink->r.right)-4,(std::max)(firstLink->r.bottom,secondLink->r.bottom)-4};
+    CHECK(rectangle(onCardFrom,onCardTo,false)&&v.selectedCards.size()==2);
+    CHECK(m.shelfPaste==priorCopy&&m.shelfDrag==priorDrag&&!v.preview);
+    CHECK(click(Ui::Id("sh.select.mode"))&&!v.selectMode&&v.selectedCards.empty());
+    // Sustained stationary edge input scrolls through real native layout and
+    // retains cards which leave the viewport; no clipboard or file operation.
+    const auto scrollingCollection=m.shelf.AddCollection(L"Scroll fixtures");CHECK(scrollingCollection);
+    std::vector<uint64_t> scrollIds;
+    for(int i=0;i<30;++i){
+        CHECK(m.shelf.AddText(L"Selection scroll fixture "+std::to_wstring(i)));
+        auto id=m.shelf.Items().front().id;CHECK(m.shelf.AssignCollection(id,scrollingCollection));scrollIds.push_back(id);
+    }
+    v.collection=scrollingCollection;v.filter=0;v.sourceFilter.clear();m.shelfQuery.clear();
+    CHECK(frame()&&frame()&&click(Ui::Id("sh.select.mode"))&&v.selectMode);
+    const auto* newest=find(cardId(scrollIds.back()));CHECK(newest);
+    Input edge{};edge.pressed=edge.down=true;edge.mouse=edge.pressPos={newest->r.left+4,newest->r.top+4};
+    CHECK(frame(edge)&&v.marquee.active);
+    edge.pressed=false;edge.mouse={currentWidth-27,currentHeight-20};
+    for(int i=0;i<80;++i)CHECK(frame(edge));
+    CHECK(v.scroll>100&&v.selectedCards.contains(scrollIds.back())&&v.selectedCards.contains(scrollIds.front()));
+    CHECK(m.shelfPaste==priorCopy&&m.shelfDrag==priorDrag&&!v.preview);
+    edge.down=false;edge.released=true;CHECK(frame(edge)&&frame()&&!v.marquee.active);
+    CHECK(v.selectedCards.contains(scrollIds.front())&&v.selectedCards.contains(scrollIds.back()));
+    CHECK(click(Ui::Id("sh.selection.clear"))&&v.selectedCards.empty());
+    CHECK(click(Ui::Id("sh.select.mode"))&&!v.selectMode);
+    for(auto id:scrollIds)m.shelf.Remove(id,false);
+    CHECK(m.shelf.RemoveCollection(scrollingCollection));
+    v.collection=dest;v.filter=static_cast<int>(sys::ShelfKind::Link)+1;CHECK(frame());
     // Simulate a card removed while the move picker is open. The picker
     // remains visible and reports unavailability instead of silently closing.
     CHECK(m.shelf.AddText(L"https://www.youtube.com/watch?v=CoveFixtureRemoved"));
@@ -1699,6 +1965,10 @@ int ShelfCollectionStackChecks(M& m){
     CHECK(drag(files[2],files[1])&&m.shelf.Find(files[1])->files.size()==3);
     CHECK(!m.shelf.Find(files[0])&&!m.shelf.Find(files[2])&&m.shelf.Find(files[1])->collection==work);
     CHECK(m.shelf.UndoStack()&&find(Ui::Id("sh.undo")));
+    currentWidth=360.f;currentHeight=360.f;CHECK(frame());const auto* narrow=find(cardId(files[1]));CHECK(narrow);Input menuRight{};menuRight.rclick=true;menuRight.mouse=point(narrow->r);CHECK(frame(menuRight)&&frame());
+    const auto* rail=find(Ui::Id("sh.menu.scroll")^0x7b8b1d31u);CHECK(rail);Input wheel{};wheel.mouse=point(rail->r);wheel.wheel=-100;CHECK(frame(wheel));for(int i=0;i<35;++i)CHECK(frame());
+    CHECK(v.menuScroll>0);bool sawRemove=false;for(int i=0;i<30;++i)if(const auto* item=find(Ui::Id("sh.menu.row",i))){CHECK(item->r.top>=70&&item->r.bottom<=currentHeight-18);sawRemove|=item->name==L"Remove card";}CHECK(sawRemove);
+    v.menu=0;v.menuScroll=0;currentWidth=800.f;currentHeight=520.f;CHECK(frame());
     CHECK(click(cardId(files[1]))&&v.preview==files[1]&&v.picks.size()==3);
     for(int i=0;i<25;++i)CHECK(frame());
     const uint32_t f0=Ui::Id("sh.pv.file",0),f1=Ui::Id("sh.pv.file",1),f2=Ui::Id("sh.pv.file",2);
@@ -1708,6 +1978,19 @@ int ShelfCollectionStackChecks(M& m){
     CHECK(find(f0)->role==Ui::Role::Toggle&&!find(f0)->on&&find(f0)->name.find(L"Synthetic")!=std::wstring::npos);
     CHECK(find(Ui::Id("sh.pv.act",1))&&find(Ui::Id("sh.pv.act",2))); // explicit copy, ungroup
     CHECK(SaveBitmap(bmp.Get(),width,height,L"build\\ShelfStackThreeTiles.png")==0);
+    const auto r0=find(f0)->r,r2=find(f2)->r;
+    // Start below the file tiles (not on a file); reverse drag picks all three.
+    CHECK(rectangle({r2.right-2,r2.bottom+5},{r0.left+2,r0.top+2},false));
+    CHECK(v.picks[0]&&v.picks[1]&&v.picks[2]&&!v.stackMarquee.active);
+    CHECK(ShelfCancelInteraction()&&frame());
+    CHECK(!v.picks[0]&&!v.picks[1]&&!v.picks[2]);
+    CHECK(click(Ui::Id("sh.pv.select.mode"))&&v.stackSelectMode);
+    const auto inside0=find(f0)->r,inside2=find(f2)->r;
+    CHECK(rectangle({inside0.left+4,inside0.top+4},{inside2.right-4,inside2.bottom-4},false));
+    CHECK(v.picks[0]&&v.picks[1]&&v.picks[2]&&m.shelfDrag==priorDrag);
+    CHECK(SaveBitmap(bmp.Get(),width,height,L"build\\ShelfStackSelection.png")==0);
+    CHECK(click(Ui::Id("sh.pv.select.mode"))&&!v.stackSelectMode);
+    CHECK(ShelfCancelInteraction()&&frame()&&!v.picks[0]&&!v.picks[1]&&!v.picks[2]);
     CHECK(click(f0)&&v.picks[0]&&find(f0)->on);
     currentWidth=320.f;CHECK(frame());
     CHECK(find(f0)&&find(f1)&&find(f2));
@@ -2060,15 +2343,30 @@ int DashboardClickChecks(M& m) {
     HR(frame(Ui::Id("dash.extra",1)));CHECK(m.dashboardExtras==1 && !demand);
     HR(frame(Ui::Id("dash.extra",2)));CHECK(m.dashboardExtras==3 && !demand);
     CHECK(sys::ReadNum(L"CoveDashboardExtras",0)==3);
-    HR(frame(Ui::Id("dash.action",0)));HR(frame(0));CHECK(!demand);
+    HR(frame(Ui::Id("dash.action",0)));HR(frame(0));CHECK(demand==sys::dashboard::Trends);
     HR(frame(Ui::Id("dash.action",30)));CHECK(m.dashboardInsights && demand==3);
     HR(frame(Ui::Id("dash.spotlight")));CHECK(destination==M::kPgSystem);
-    HR(frame(Ui::Id("dash.action",0)));CHECK(m.dashboardEdit && !demand);
-    HR(frame(Ui::Id("dash.action",1)));CHECK(!m.dashboardExtras && !m.dashboardInsights);
-    const int details=m.dashboardDetails;m.dashboardDetails=127;
-    HR(frame(Ui::Id("dash.action",22)));CHECK(!(m.dashboardDetails&4));
-    HR(frame(Ui::Id("dash.action",22)));CHECK(m.dashboardDetails==127);
-    m.dashboardDetails=details;
+    HR(frame(Ui::Id("dash.action",0)));CHECK(m.dashboardEdit);
+    // Four charts are part of the regular dashboard, with one configuration location.
+    CHECK(std::none_of(ui.Items().begin(),ui.Items().end(),[](const auto& hit){return hit.id==Ui::Id("dash.action",60);}));
+    const int saved=m.dashboardTrends;
+    HR(frame(Ui::Id("dash.action",122)));
+    CHECK(cove::trends::Slot(m.dashboardTrends,2)==cove::trends::Disk);
+    HR(frame(Ui::Id("dash.action",0)));HR(frame(0));CHECK(demand==sys::dashboard::Trends&&!m.dashboardInsights);
+    for(int i=0;i<4;++i){
+        const auto id=cove::trends::Slot(m.dashboardTrends,i)==cove::trends::Network?Ui::Id("dash.network"):Ui::Id("dash.metric",i);
+        CHECK(std::any_of(ui.Items().begin(),ui.Items().end(),[&](const auto& hit){return hit.id==id&&hit.r.left>=18.f&&hit.r.right<=742.f&&hit.r.top>=70.f&&hit.r.bottom<=394.f;}));
+    }
+    HR(frame(Ui::Id("dash.metric",0)));CHECK(m.performanceAction==1&&destination!=M::kPgSystem);
+    m.performanceAction=0; // fixture never launches a real manager
+    HR(frame(Ui::Id("dash.action",0)));CHECK(m.dashboardEdit);
+    HR(frame(Ui::Id("dash.action",124)));CHECK(cove::trends::VisibleCount(m.dashboardDetails)==3);
+    HR(frame(Ui::Id("dash.action",0)));HR(frame(0));CHECK(demand==sys::dashboard::Trends);
+    CHECK(std::none_of(ui.Items().begin(),ui.Items().end(),[](const auto& hit){return hit.id==Ui::Id("dash.metric",3)||hit.id==Ui::Id("dash.network");}));
+    HR(frame(Ui::Id("dash.action",30)));CHECK(m.dashboardInsights&&demand==3);
+    HR(frame(Ui::Id("dash.action",0)));CHECK(m.dashboardEdit&&!demand);
+    HR(frame(Ui::Id("dash.action",1)));CHECK(!m.dashboardExtras&&!m.dashboardInsights&&m.dashboardTrends==cove::trends::Default);
+    m.dashboardTrends=saved;
     HR(frame(Ui::Id("dash.section",0)));CHECK(m.dashboardMask==6);
     HR(frame(Ui::Id("dash.section",1)));CHECK(m.dashboardMask==4);
     HR(frame(Ui::Id("dash.section",2)));CHECK(m.dashboardMask==4); // one useful section must remain
@@ -2099,6 +2397,16 @@ int DashboardClickChecks(M& m) {
     CHECK(std::any_of(ui.Items().begin(),ui.Items().end(),[](const auto& item){return item.id==Ui::Id("cv.quick.pin",0); }));
     HR(now(1));CHECK(!m.swOn && !m.swAccum && m.focusOn);
     HR(now(2));CHECK(!m.focusOn);
+    m.nowShortcutMask=16;
+    for(const auto& choice:{std::pair<uint32_t,M::CapAsk>{Ui::Id("cv.snip.area"),M::kCapShot},
+                            std::pair<uint32_t,M::CapAsk>{Ui::Id("cv.snip.screen"),M::kCapScreen}}){
+        rt->BeginDraw();rt->Clear(t.bg.D2D());ui.Begin(c,Input{},.016f,2.);
+        ui.Fire(choice.first);
+        PageCtx p{ui,m,t,t,nullptr,nullptr,1,{18,70,718,394}};
+        cove::Page(p,M::kPgHome);ui.End();HR(rt->EndDraw());
+        CHECK(m.capAsk==choice.second);
+        m.capAsk=M::kCapNone; // synthetic fixture never captures the owner screen
+    }
     m.nowShortcutMask=192;
     for(int i:{6,7}){
         rt->BeginDraw();rt->Clear(t.bg.D2D());ui.Begin(c,Input{},.016f,2.);
@@ -2106,8 +2414,32 @@ int DashboardClickChecks(M& m) {
         PageCtx p{ui,m,t,t,nullptr,nullptr,1,{18,70,718,394}};
         cove::Page(p,M::kPgHome);ui.End();HR(rt->EndDraw());
         if(i==6){CHECK(p.wantPage==-1&&p.wantCompose==PageCtx::NoCompose&&m.field==M::kFieldTodo);m.field=M::kFieldNone;}
-        else CHECK(p.wantPage==M::kPgShelf&&p.wantCompose==PageCtx::NewNote);
+        else CHECK(p.wantPage==-1&&p.wantCompose==PageCtx::NoCompose&&m.nowNotes&&m.shelfField==M::kShelfNote);
     }
+    const auto beforeNotes=m.shelf.Items().size();
+    m.shelfEdit=L"Synthetic quick-note fixture";
+    rt->BeginDraw();ui.Begin(c,Input{},.016f,2.);ui.Fire(Ui::Id("cv.notes.save"));
+    PageCtx notePage{ui,m,t,t,nullptr,nullptr,1,{18,70,718,394}};
+    cove::Page(notePage,M::kPgHome);ui.End();HR(rt->EndDraw());
+    CHECK(m.shelfField==M::kShelfNone&&m.shelf.Items().size()==beforeNotes+1);
+    const auto noteId=m.shelf.Items().front().id;
+    CHECK(m.shelf.Items().front().QuickNote()&&m.shelf.Items().front().Kept());
+    m.nowRemoveNote=noteId;
+    for(float noteWidth:{280.f,700.f}){
+        c.NewFrame();rt->BeginDraw();ui.Begin(c,Input{},.016f,2.);
+        PageCtx confirmPage{ui,m,t,t,nullptr,nullptr,1,{18,70,18.f+noteWidth,394}};
+        cove::Page(confirmPage,M::kPgHome);ui.End();HR(rt->EndDraw());
+        const auto remove=Ui::Id("cv.notes.remove",static_cast<int>(noteId)),copy=Ui::Id("cv.notes.copy",static_cast<int>(noteId));
+        const auto a=std::find_if(ui.Items().begin(),ui.Items().end(),[&](const auto& hit){return hit.id==remove;});
+        const auto b=std::find_if(ui.Items().begin(),ui.Items().end(),[&](const auto& hit){return hit.id==copy;});
+        CHECK(a!=ui.Items().end()&&b!=ui.Items().end()&&b->r.right<a->r.left);
+        CHECK(Width(a->r)-2.f*w::ControlInset(Width(a->r))>=c.Measure(L"Confirm",Weight::Medium,12));
+    }
+    m.nowRemoveNote=0;
+    rt->BeginDraw();ui.Begin(c,Input{},.016f,2.);ui.Fire(Ui::Id("cv.chip",480));
+    cove::Page(notePage,M::kPgHome);ui.End();HR(rt->EndDraw());
+    CHECK(!m.nowNotes&&m.shelf.Find(noteId));
+    m.shelf.Remove(noteId,false);
     const auto oldTodos=m.todos;
     m.todos={{L"Original pending task",false,0},{L"Already finished",true,0},{L"Second pending task",false,0}};
     auto taskFrame=[&](uint32_t action){
@@ -2281,6 +2613,141 @@ int NowAgendaChecks(M& m){
     return 0;
 }
 
+int LaunchDragChecks(M& m){
+    const auto saved=m.launchLinks;
+    const auto persisted=sys::ReadText(L"CoveLaunchLinks");
+    const int selected=m.launchSelected;
+    const float scroll=m.launchScroll;
+    const bool managing=m.launchManaging,reveal=m.launchReveal;
+    for(int width:{700,400}){
+        constexpr int height=690;
+        ComPtr<IWICBitmap> bmp;HR(gfx::Wic()->CreateBitmap(width,height,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bmp));
+        ComPtr<ID2D1RenderTarget> rt;
+        HR(gfx::D2D()->CreateWicBitmapRenderTarget(bmp.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96.f,96.f),&rt));
+        Canvas c(rt.Get());Ui ui;ui.Listen(true);Theme t=Theme::From(Seed{});
+        std::wstring opened;bool closed=false;
+        auto frame=[&](Input input=Input{}){
+            c.NewFrame();rt->BeginDraw();rt->Clear(t.bg.D2D());ui.Begin(c,input,.016f,2.);
+            PageCtx p{ui,m,t,t,nullptr,nullptr,1,{18,70,width-18.f,height-18.f}};
+            DrawLaunchLinks(p);opened=p.wantWebUri;closed=p.wantClose;ui.End();return SUCCEEDED(rt->EndDraw());
+        };
+        auto center=[&](int i){
+            const auto it=std::find_if(ui.Items().begin(),ui.Items().end(),[&](const auto& h){return h.id==Ui::Id("launch.tile",i);});
+            if(it==ui.Items().end())return D2D1_POINT_2F{-1.f,-1.f};
+            return D2D1_POINT_2F{(it->r.left+it->r.right)/2,(it->r.top+it->r.bottom)/2};
+        };
+        // Synthetic partial final row, duplicate display names and different hosts.
+        const std::vector<cove::launch::Link> original={{L"A",L"https://a.example/",L"g"},{L"A",L"https://b.example/",L"i"},
+            {L"C",L"https://c.example/"},{L"D",L"https://d.example/"},{L"E",L"https://e.example/"}};
+        CHECK(m.SaveLaunchLinks(original,1));
+        m.launchManaging=true;m.launchScroll=0;m.launchReveal=false;m.launchDrag.Reset();
+        CHECK(frame());
+        Input in{};in.mouse=in.pressPos=center(0);in.down=in.pressed=true;
+        CHECK(in.mouse.x>=0&&frame(in)&&m.launchDrag.Pending()&&!m.launchDrag.moved);
+        const auto beforeMoves=sys::shortcutSaveAttempts;
+        in.pressed=false;in.mouse=center(2);
+        CHECK(frame(in)&&m.launchDrag.moved&&m.launchLinks==original&&opened.empty());
+        in.mouse=center(4);in.down=false;in.released=true;
+        CHECK(frame(in)&&opened.empty()&&!closed&&!m.launchDrag.Pending()&&m.launchSelected==4);
+        const std::vector<cove::launch::Link> after={original[1],original[2],original[3],original[4],original[0]};
+        CHECK(m.launchLinks==after&&cove::launch::Decode(sys::ReadText(L"CoveLaunchLinks"))==after&&sys::shortcutSaveAttempts==beforeMoves+1);
+        CHECK(frame(in)&&m.launchLinks==after&&sys::shortcutSaveAttempts==beforeMoves+1);
+        CHECK(frame());in={};in.mouse=in.pressPos=center(4);in.down=in.pressed=true;
+        CHECK(frame(in));in.pressed=false;in.down=false;in.released=true;in.mouse=center(0);
+        CHECK(frame(in)&&m.launchLinks==original&&m.launchSelected==0&&opened.empty()); // no intermediate move frame
+        CHECK(frame());
+        in={};in.mouse=in.pressPos=center(1);in.down=in.pressed=true;CHECK(frame(in));
+        in.pressed=false;in.mouse=center(3);CHECK(frame(in)&&m.launchLinks==original);
+        const auto canceledAt=sys::shortcutSaveAttempts;
+        ui.Forget();CHECK(frame()&&!m.launchDrag.Pending()&&m.launchLinks==original);
+        in.down=false;in.released=true;CHECK(frame(in)&&sys::shortcutSaveAttempts==canceledAt);
+        CHECK(frame());
+        in={};in.mouse=in.pressPos=center(1);in.pressed=in.down=true;CHECK(frame(in));
+        in.pressed=in.down=false;in.released=true;in.mouse={-20.f,-20.f};
+        CHECK(frame(in)&&m.launchLinks==original&&opened.empty()&&sys::shortcutSaveAttempts==canceledAt);
+        CHECK(frame());
+        in={};in.mouse=in.pressPos=center(1);in.pressed=in.down=true;CHECK(frame(in));
+        in.pressed=in.down=false;in.released=true;in.mouse=center(4);sys::failShortcutSave=true;
+        CHECK(frame(in)&&m.launchSaveFailed&&m.launchLinks==original&&m.launchSelected==0);
+        sys::failShortcutSave=false;
+        CHECK(cove::launch::Decode(sys::ReadText(L"CoveLaunchLinks"))==original&&sys::shortcutSaveAttempts==canceledAt+1);
+        CHECK(frame());
+        // Ordinary click remains selection, not reordering. Outside Edit mode a
+        // press/release on different tiles never opens the wrong web address.
+        in={};in.mouse=in.pressPos=center(1);in.pressed=in.down=true;CHECK(frame(in));
+        in.pressed=in.down=false;in.released=true;CHECK(frame(in)&&m.launchSelected==1&&opened.empty());
+        CHECK(sys::shortcutSaveAttempts==canceledAt+1);
+        m.launchManaging=false;CHECK(frame());
+        in={};in.mouse=in.pressPos=center(1);in.pressed=in.down=true;CHECK(frame(in));
+        in.pressed=in.down=false;in.released=true;in.mouse=center(4);CHECK(frame(in)&&opened.empty()&&!closed&&m.launchLinks==original);
+        CHECK(frame());in={};in.mouse=in.pressPos=center(1);in.pressed=in.down=true;
+        CHECK(frame(in));in.pressed=in.down=false;in.released=true;
+        CHECK(frame(in)&&opened==original[1].url&&closed);
+    }
+    m.launchLinks=saved;m.launchSelected=selected;m.launchScroll=scroll;m.launchManaging=managing;
+    m.launchReveal=reveal;m.launchDrag.Reset();m.launchSaveFailed=false;
+    CHECK(sys::TrySaveText(L"CoveLaunchLinks",persisted));
+    return 0;
+}
+
+int LaunchTextChecks(M& m){
+    constexpr int width=700,height=372;
+    ComPtr<IWICBitmap> bmp;HR(gfx::Wic()->CreateBitmap(width,height,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bmp));
+    ComPtr<ID2D1RenderTarget> rt;
+    HR(gfx::D2D()->CreateWicBitmapRenderTarget(bmp.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96.f,96.f),&rt));
+    Canvas c(rt.Get());Ui ui;Theme t=Theme::From(Seed{});
+    auto frame=[&](Input input=Input{}){
+        c.NewFrame();rt->BeginDraw();rt->Clear(t.bg.D2D());ui.Begin(c,input,.016f,2.);
+        PageCtx p{ui,m,t,t,nullptr,nullptr,1,{18,70,width-18.f,height-18.f}};
+        DrawLaunchLinks(p);ui.End();return SUCCEEDED(rt->EndDraw())&&p.wantWebUri.empty();
+    };
+    m.launchEditing=true;m.launchEditIndex=-1;m.launchDraft={L"AlphaBeta",L"https://example.com/"};
+    m.field=M::kFieldLinkName;m.fieldEdit=m.launchDraft.name;m.ResetTextEdit();
+    CHECK(frame()&&m.textEdit.caret==m.fieldEdit.size());
+    auto bounds=[&](int kind){
+        const auto id=Ui::Id("launch.field",kind);
+        const auto it=std::find_if(ui.Items().begin(),ui.Items().end(),[&](const auto& h){return h.id==id&&h.textEntry;});
+        return it==ui.Items().end()?D2D1_RECT_F{}:it->r;
+    };
+    auto name=bounds(M::kFieldLinkName);CHECK(Width(name)>10);
+    Input in{};in.mouse=in.pressPos={name.left+12+c.Measure(L"Alpha",Weight::Regular,13),(name.top+name.bottom)/2};
+    in.pressed=in.down=true;CHECK(frame(in)&&m.textEdit.caret==5);
+    in.pressed=in.down=false;in.released=true;CHECK(frame(in)&&m.textEdit.caret==5);
+    m.textFocusSuspended=true;CHECK(frame()&&m.textFocusSuspended&&m.fieldEdit==L"AlphaBeta");
+    auto url=bounds(M::kFieldLinkUrl);CHECK(Width(url)>10);
+    in={};in.mouse=in.pressPos={url.left+12+c.Measure(L"https://",Weight::Regular,13),(url.top+url.bottom)/2};
+    in.pressed=in.down=true;CHECK(frame(in)&&!m.textFocusSuspended&&m.field==M::kFieldLinkUrl&&m.textEdit.caret==8);
+    in.pressed=in.down=false;in.released=true;CHECK(frame(in)&&m.launchDraft.name==L"AlphaBeta");
+    m.CancelLaunchEdit();m.ResetTextEdit();return 0;
+}
+
+int SnipActionChecks(M& m){
+    const auto old=m.capAsk;
+    for(int width:{280,400,760}){
+        constexpr int height=180;
+        ComPtr<IWICBitmap> bmp;HR(gfx::Wic()->CreateBitmap(width,height,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bmp));
+        ComPtr<ID2D1RenderTarget> rt;
+        HR(gfx::D2D()->CreateWicBitmapRenderTarget(bmp.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96.f,96.f),&rt));
+        Canvas c(rt.Get());c.Listen(true);Ui ui;ui.Listen(true);Theme t=Theme::From(Seed{});
+        const auto area=Rect(12,12,width-24.f,126);
+        auto frame=[&](Input input=Input{}){
+            c.NewFrame();rt->BeginDraw();rt->Clear(t.bg.D2D());ui.Begin(c,input,.016f,2.);
+            PageCtx p{ui,m,t,t,nullptr,nullptr,1,area};DrawCaptureActions(p,area);ui.End();return SUCCEEDED(rt->EndDraw());
+        };
+        CHECK(frame());
+        auto hit=[&](const char* id){return std::find_if(ui.Items().begin(),ui.Items().end(),[&](const auto& item){return item.id==Ui::Id(id);});};
+        CHECK(hit("cp.shot")!=ui.Items().end()&&hit("cp.screen")!=ui.Items().end()&&hit("cp.shot.folder")!=ui.Items().end());
+        CHECK(hit("cp.shot")->name==L"Area"&&hit("cp.screen")->name==L"Screen"&&hit("cp.shot")->r.right<=hit("cp.screen")->r.left);
+        CHECK(SaveBitmap(bmp.Get(),width,height,L"build\\"+std::to_wstring(width)+L"-SnipActions.png")==0);
+        for(const auto& [id,want]:{std::pair{"cp.shot",M::kCapShot},std::pair{"cp.screen",M::kCapScreen},std::pair{"cp.rec",M::kCapRecord}}){
+            m.capAsk=M::kCapNone;ui.Fire(Ui::Id(id));CHECK(frame()&&m.capAsk==want);
+        }
+    }
+    m.capAsk=old;
+    puts("Snip action surface: distinct Area, Screen and secondary Record mock routing passed");
+    return 0;
+}
+
 int FindScrollChecks(M& m){
     const int oldField=m.field,oldResult=m.coveResult;
     const auto oldEdit=m.fieldEdit;
@@ -2317,11 +2784,16 @@ int FindScrollChecks(M& m){
         auto rail=std::find_if(ui.Items().begin(),ui.Items().end(),[&](const auto& hit){return hit.id==scroll;})->r;
         Input wheel{};wheel.mouse={rail.left-20,(rail.top+rail.bottom)/2};wheel.wheel=-2;
         CHECK(frame(wheel)&&m.coveFindScroll>0.f&&m.coveResult>0);
+        const float previousScroll=m.coveFindScroll;
+        // Wheel from the input/header rather than the results still scrolls
+        // the Find list. It must not discard command input.
+        wheel.mouse={25,85};wheel.wheel=-2;
+        CHECK(frame(wheel)&&m.coveFindScroll>previousScroll&&m.field==M::kFieldCommand&&m.fieldEdit==L"all commands");
         Input drag{};drag.down=drag.pressed=true;drag.mouse=drag.pressPos={rail.left+3,rail.top+1};
         CHECK(frame(drag));drag.pressed=false;drag.mouse.y=rail.bottom-.01f;CHECK(frame(drag));drag.down=false;drag.released=true;CHECK(frame(drag));
         CHECK(frame()&&named(L"Keyboard language")&&!named(L"Timer"));
         CHECK(SaveBitmap(bmp.Get(),width,height,L"build\\"+std::to_wstring(width)+L"-FindScrollEnd.png")==0);
-        // The real arrow handler increments the selected column; check layout reveals it.
+        // Explicit result navigation reveals the selected row.
         m.coveResult=0;CHECK(frame()&&m.coveFindScroll<1.f);
         m.fieldEdit=L"keyboard language";m.coveResult=0;CHECK(frame()&&named(L"Keyboard language")&&!has(scroll));
         m.fieldEdit=L"translate";CHECK(frame()&&!has(scroll));
@@ -2369,7 +2841,7 @@ int AcceptanceRenderChecks(M& m){
         for(const wchar_t* text:{L"Scan",L"Scanning…",L"Open-Meteo"}){
             auto word=std::find_if(c.Words().begin(),c.Words().end(),[&](const auto& item){return item.text==text;});
             CHECK(word!=c.Words().end());
-            const float renderedSize=wcscmp(text,L"Open-Meteo")==0?10.f:13.f;
+            const float renderedSize=wcscmp(text,L"Open-Meteo")==0?11.f:13.f;
             auto* f=gfx::TextFmt(Weight::Medium,renderedSize,Align::Left);CHECK(f);
             ComPtr<IDWriteTextLayout> layout;
             HR(gfx::DWrite()->CreateTextLayout(text,static_cast<UINT32>(wcslen(text)),f,Width(word->r),Height(word->r),&layout));
@@ -2561,6 +3033,218 @@ int BluetoothOrbitChecks(M& m){
 }
 
 struct DrawerChecks {
+    static int FindLandingChecks(){
+        Config cfg;cfg.hideFull=false;cfg.gpuIdleSec=0;
+        auto model=std::make_unique<Model>(cfg);auto drawer=std::make_unique<Drawer>(cfg,*model);
+        auto& m=*model;auto& d=*drawer;
+        d.opened=true;d.page=M::kPgFind;m.field=M::kFieldCommand;
+        using HS=cove::find_history::Source;
+        for(int width:{900,400,240}){
+            constexpr int height=372;
+            ComPtr<IWICBitmap> bmp;HR(gfx::Wic()->CreateBitmap(width,height,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bmp));
+            ComPtr<ID2D1RenderTarget> rt;
+            HR(gfx::D2D()->CreateWicBitmapRenderTarget(bmp.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96.f,96.f),&rt));
+            Canvas c(rt.Get());Ui ui;ui.Listen(true);Theme t=Theme::From(Seed{});
+            bool requestedFocus=false;
+            auto frame=[&](Input input=Input{}){
+                c.NewFrame();rt->BeginDraw();rt->Clear(t.bg.D2D());ui.Begin(c,input,.016f,2.);
+                PageCtx p{ui,m,t,t,nullptr,nullptr,1,{18,70,width-18.f,height-18.f}};
+                cove::Page(p,M::kPgFind);requestedFocus=p.wantFindFocus;ui.End();return SUCCEEDED(rt->EndDraw());
+            };
+            auto named=[&](const wchar_t* name){return std::find_if(ui.Items().begin(),ui.Items().end(),[&](const auto& hit){return hit.name==name;});};
+            m.coveFindHistory.Clear();m.coveFindHistory.Record(L"stopwatch",L"Stopwatch",HS::Command);
+            m.coveFindHistory.Record(L"focus",L"Focus",HS::Command);
+            const auto id=m.coveFindHistory.Entries().front().id;
+            m.field=M::kFieldCommand;m.fieldEdit.clear();m.coveFindSelection=-1;m.covePage=-1;
+            CHECK(frame()&&named(L"Timer")!=ui.Items().end()&&named(L"Settings")!=ui.Items().end());
+            const auto commands=std::find_if(ui.Items().begin(),ui.Items().end(),[](const auto& hit){return hit.id==Ui::Id("cv.chip",990);});
+            const auto themes=std::find_if(ui.Items().begin(),ui.Items().end(),[](const auto& hit){return hit.id==Ui::Id("cv.chip",991);});
+            CHECK(commands!=ui.Items().end()&&themes!=ui.Items().end()&&themes->name==L"Themes");
+            CHECK(std::fabs(commands->r.left-18.f)<.1f&&std::fabs(themes->r.right-(width-18.f))<.1f);
+            CHECK(commands->r.right+5.9f<=themes->r.left&&std::fabs(commands->r.top-themes->r.top)<.1f);
+            CHECK(m.coveFindIds.size()==10); // 5 shortcuts + 2 history + 2 browse + Clear
+            const auto first=m.coveFindIds.front();
+            CHECK(named(L"Timer")->r.bottom-named(L"Timer")->r.top<=49);
+            d.Handle(WM_KEYDOWN,VK_TAB,0);CHECK(m.coveResult==1);
+            d.Handle(WM_KEYDOWN,VK_UP,0);CHECK(m.coveResult==0);
+            m.coveResult=5;CHECK(frame()); // first recent, scroll/reveal in narrow drawer
+            auto item=std::find_if(ui.Items().begin(),ui.Items().end(),[&](const auto& hit){return hit.id==Ui::Id("cv.find.recent",id);});
+            CHECK(item!=ui.Items().end());
+            Input press{};press.mouse=press.pressPos={(item->r.left+item->r.right)/2,(item->r.top+item->r.bottom)/2};
+            press.pressed=press.down=true;CHECK(frame(press)&&m.fieldEdit.empty());
+            press.pressed=press.down=false;press.released=true;CHECK(frame(press)&&requestedFocus&&m.fieldEdit==L"focus");
+            CHECK(m.covePage==-1&&!m.coveFindLaunch&&m.coveFindReplayPending);
+            d.Handle(WM_KEYDOWN,VK_RETURN,0);CHECK(m.covePage==-1&&!m.coveFindLaunch);
+            CHECK(frame()&&!m.coveFindReplayPending);
+            d.Handle(WM_KEYDOWN,VK_RETURN,0);CHECK(m.covePage==M::kPgTools&&m.toolTab==M::kTabFocus);
+            m.field=M::kFieldCommand;m.fieldEdit.clear();m.coveFindSelection=-1;m.covePage=-1;CHECK(frame());
+            CHECK(m.coveFindIds.front()==first&&m.coveFindHistory.Entries().size()==2);
+            m.coveResult=static_cast<int>(m.coveFindIds.size())-1;CHECK(frame());
+            d.Handle(WM_KEYDOWN,VK_RETURN,0);CHECK(m.coveFindHistory.Entries().empty()&&m.covePage==-1);
+            CHECK(frame()&&m.coveFindIds.size()==7&&m.fieldEdit.empty());
+        }
+        d.opened=false;puts("Find landing: responsive shortcuts, keyboard, deliberate replay, clear and session history passed");return 0;
+    }
+    static int FindKeyboard(Drawer& d){
+        auto& m=d.model;
+        d.opened=true;d.page=M::kPgFind;m.field=M::kFieldCommand;
+        auto key=[&](WPARAM k){d.Handle(WM_KEYDOWN,k,0);};
+        auto type=[&](WPARAM k){d.Handle(WM_CHAR,k,0);};
+        for(int w:{400,900}){
+            m.findEdit={};m.fieldEdit=L"abc";m.coveFindSelection=-1;m.coveResult=0;
+            CHECK(Render(m,M::kPgFind,w,372,L"FindText")==0);
+            key(VK_LEFT);type('X');CHECK(m.fieldEdit==L"abXc");
+            type(VK_BACK);CHECK(m.fieldEdit==L"abc");
+            key(VK_DELETE);CHECK(m.fieldEdit==L"ab");
+            key(VK_HOME);type('Y');key(VK_END);type('Z');CHECK(m.fieldEdit==L"YabZ");
+            type(1);CHECK(m.fieldEdit==L"YabZ"&&m.findEdit.Length()==4);
+            type('q');CHECK(m.fieldEdit==L"q");type(VK_BACK);
+            for(auto ch:std::wstring(L"all commands"))type(ch);
+            CHECK(Render(m,M::kPgFind,w,372,L"FindTextMove")==0);
+            key(VK_RIGHT);CHECK(m.coveResult==0);
+            key(VK_DOWN);CHECK(m.coveResult==m.coveResultCols);key(VK_UP);CHECK(m.coveResult==0);
+            key(VK_TAB);CHECK(m.coveResult==1);
+            m.coveResult=16;CHECK(Render(m,M::kPgFind,w,372,L"FindTextScroll")==0);
+            const auto scroll=m.coveFindScroll;const auto ids=m.coveFindIds;
+            CHECK(scroll>0&&m.coveResult==16);
+            key(VK_LEFT);key(VK_LEFT);
+            CHECK(Render(m,M::kPgFind,w,372,L"FindTextCaret")==0);
+            CHECK(m.coveFindScroll==scroll&&m.coveResult==16&&m.coveFindIds==ids&&m.findEdit.caret==10);
+            type(1);CHECK(Render(m,M::kPgFind,w,372,L"FindTextSelected")==0);
+            CHECK(m.coveFindScroll==scroll&&m.coveResult==16);
+            for(int i=0;i<120;++i)type('w');
+            CHECK(Render(m,M::kPgFind,w,372,L"FindTextLong")==0&&m.findEdit.offset>0);
+            key(VK_HOME);CHECK(Render(m,M::kPgFind,w,372,L"FindTextHome")==0&&m.findEdit.offset==0);
+            type(1);for(auto ch:std::wstring(L"stopwatch"))type(ch);
+            CHECK(Render(m,M::kPgFind,w,372,L"FindStopwatch")==0);
+            m.covePage=-1;key(VK_RETURN);
+            CHECK(m.covePage==M::kPgTools&&m.toolTab==1);
+            m.covePage=-1;m.field=M::kFieldCommand;
+        }
+        d.opened=false;
+        puts("Find keyboard: caret, insert/delete, selection, results, scroll, overflow and Enter passed");
+        return 0;
+    }
+    static int RapidTabs(Drawer& d){
+        auto& m=d.model;
+        constexpr int height=130,width=700;
+        ComPtr<IWICBitmap> bmp;HR(gfx::Wic()->CreateBitmap(width,height,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bmp));
+        ComPtr<ID2D1RenderTarget> rt;
+        HR(gfx::D2D()->CreateWicBitmapRenderTarget(bmp.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96.f,96.f),&rt));
+        Canvas c(rt.Get());auto& ui=d.ui;Theme t=Theme::From(Seed{});
+        m.pages={M::kPgHome,M::kPgToday,M::kPgShelf,M::kPgControls,M::kPgClassic,M::kPgScenes};
+        m.launchTab=1;
+        double now=0;
+        for(bool pinned:{false,true})for(int ms:{1,8,16,32,160}){
+            d.opened=true;d.pinNow=pinned;m.contextualIsland=!pinned;
+            d.page=M::kPgHome;d.input={};m.covePage=-1;
+            const auto launch=pinned?Ui::Id("cv.h",6):Ui::Id("cv.nav",M::kPgLinks);
+            const uint32_t tabs[]={Ui::Id("cv.nav",M::kPgHome),Ui::Id("cv.nav",M::kPgToday),
+                Ui::Id("cv.nav",M::kPgShelf),Ui::Id("cv.h",2),launch};
+            const int dests[]={M::kPgHome,M::kPgToday,M::kPgShelf,M::kPgFind,M::kPgLinks};
+            auto frame=[&](){
+                const float dt=ms*.001f;now+=dt;
+                c.NewFrame();rt->BeginDraw();rt->Clear(t.bg.D2D());
+                ui.Begin(c,d.BodyInput({0,0}),dt,now);
+                PageCtx p{ui,m,t,t,nullptr,nullptr,1,{14,0,width-14.f,58}};
+                const int dest=cove::Header(p,d.page);
+                d.NavigateHeader(dest);
+                ui.End();d.input.pressed=d.input.released=false;
+                return SUCCEEDED(rt->EndDraw());
+            };
+            auto point=[&](uint32_t id){
+                for(const auto& h:ui.Items())if(h.id==id)return D2D1_POINT_2F{(h.r.left+h.r.right)/2,(h.r.top+h.r.bottom)/2};
+                return D2D1_POINT_2F{-1,-1};
+            };
+            CHECK(frame());
+            int delivered=0;
+            for(int i=0;i<5;++i){
+                const auto at=point(tabs[i]);CHECK(at.x>=0&&ui.HitAt(at)==tabs[i]);
+                d.input.mouse=d.input.pressPos=at;d.input.pressed=d.input.down=true;CHECK(frame());
+                CHECK(d.HeaderEngaged());
+                d.QueueRelease(at);
+                // A queued move between WM_LBUTTONUP and the next 60 Hz paint.
+                if(ms<16)d.input.mouse=point(tabs[(i+1)%5]);
+                CHECK(frame());
+                if(d.page==dests[i])++delivered;
+                CHECK(d.opened&&d.page==dests[i]&&d.Pinned()==pinned);
+                if(d.page==M::kPgFind){
+                    CHECK(d.findFocusRequested&&m.field==M::kFieldCommand);
+                    m.fieldEdit=L"settings display";
+                    m.indexedFind.Request(m.fieldEdit,d.hwnd,WM_APP_INDEXEDFIND);
+                    m.coveFindLaunch.emplace(); // stale launch must be discarded on navigation
+                    d.typing=true;d.typingFrom=d.hwnd;
+                }else if(i==4){
+                    CHECK(d.navFocusRequested&&!d.findFocusRequested&&!d.findDismissPending);
+                    CHECK(!m.coveFindLaunch&&!m.indexedFind.Snapshot(L"settings display"));
+                    d.SyncTyping();CHECK(!d.typing&&!d.typingFrom);
+                    d.needsFrame=false;d.Handle(WM_APP_INDEXEDFIND,0,0);
+                    CHECK(!d.needsFrame); // late worker notification cannot reopen Find
+                }
+                d.navFocusRequested=false;
+            }
+            printf("header cadence=%d ms, pinned=%d: delivered=%d/5, Launch=%d\n",ms,pinned,delivered,d.page==M::kPgLinks);
+            d.keys=true;d.keysFrom=nullptr;
+            d.Handle(WM_ACTIVATE,WA_INACTIVE,0);
+            CHECK(d.opened==pinned&&!d.keys&&d.page==M::kPgLinks);
+        }
+        d.opened=false;
+        return 0;
+    }
+    static int FindOffscreen(){
+        // Exercise the actual dispatcher and header without foreground focus,
+        // cursor movement, a real clipboard, or opening any result.
+        Config cfg;cfg.hideFull=false;cfg.gpuIdleSec=0;
+        auto m=std::make_unique<Model>(cfg);
+        auto d=std::make_unique<Drawer>(cfg,*m);
+        d->hwnd=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+        CHECK(d->hwnd);
+        cove::FindShortcut binding;
+        int binds=0,unbinds=0;bool allow=true;
+        auto bind=[&](UINT mods,UINT key){++binds;return allow&&(mods&MOD_NOREPEAT)&&key!=0;};
+        auto unbind=[&]{++unbinds;};
+        CHECK(binding.Sync(1,bind,unbind)&&binding.Accept(1,MAKELPARAM(MOD_WIN|MOD_ALT,'F')));
+        CHECK(!binding.Accept(0,MAKELPARAM(MOD_WIN|MOD_ALT,'F'))&&!binding.Accept(1,MAKELPARAM(MOD_CONTROL,'F')));
+        CHECK(!binding.Sync(1,bind,unbind)&&binds==1);
+        allow=false;CHECK(binding.Sync(2,bind,unbind)&&!binding.registered&&unbinds==1);
+        CHECK(!binding.Sync(2,bind,unbind)&&binds==2);
+        allow=true;CHECK(binding.Sync(4,bind,unbind)&&binding.Accept(4,MAKELPARAM(MOD_CONTROL,VK_SPACE)));
+        CHECK(binding.Sync(0,bind,unbind)&&!binding.registered&&unbinds==2&&binds==3);
+        d->opened=true;d->page=M::kPgHome;m->field=M::kFieldTodo;m->fieldEdit=L"draft";
+        d->KeyFind();CHECK(d->page==M::kPgHome&&m->fieldEdit==L"draft");
+        m->field=M::kFieldNone;d->KeyFind();
+        CHECK(d->opened&&d->page==M::kPgFind&&d->findFocusRequested&&m->field==M::kFieldCommand);
+        d->findFocusRequested=false;
+        puts("Find shortcut: mocked registration, clash, disabled, stale message, draft protection and route passed");
+        {
+            using namespace cove::indexed;
+            auto sample=std::make_shared<Result>();
+            wchar_t root[MAX_PATH]{};CHECK(GetSystemDirectoryW(root,MAX_PATH));
+            const auto linkPath=std::filesystem::absolute(L"build").wstring()+L"\\icon-"+std::to_wstring(GetCurrentProcessId())+L".lnk";
+            CHECK(!std::filesystem::exists(linkPath));
+            ComPtr<IShellLinkW> shortcut;ComPtr<IPersistFile> persist;
+            HR(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&shortcut)));
+            HR(shortcut->SetPath((std::wstring(root)+L"\\notepad.exe").c_str()));
+            HR(shortcut.As(&persist));HR(persist->Save(linkPath.c_str(),TRUE));persist.Reset();shortcut.Reset();
+            sample->hits.push_back({linkPath,L"Fixture",false,true,Target::StartApp});
+            ComPtr<IWICBitmap> bm;HR(gfx::Wic()->CreateBitmap(40,40,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bm));
+            ComPtr<ID2D1RenderTarget> target;HR(gfx::D2D()->CreateWicBitmapRenderTarget(bm.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE),&target));
+            Canvas canvas(target.Get());
+            cove::find_art::Visible(sample,0,1,d->hwnd,WM_APP_INDEXEDFIND);
+            ID2D1Bitmap* bitmap=nullptr;
+            for(int attempt=0;attempt<100&&!bitmap;++attempt){
+                bitmap=cove::find_art::Bitmap(canvas,sample->hits.front());
+                if(!bitmap)Sleep(10);
+            }
+            const bool cached=bitmap&&bitmap==cove::find_art::Bitmap(canvas,sample->hits.front());
+            cove::find_art::Reset();CHECK(!cove::find_art::Bitmap(canvas,sample->hits.front()));
+            CHECK(DeleteFileW(linkPath.c_str()));
+            printf("Synthetic local shortcut native pixels cached=%d (missing icon falls back)\n",cached);
+        }
+        CHECK(FindKeyboard(*d)==0);
+        CHECK(RapidTabs(*d)==0);
+        return 0;
+    }
     static int FloatingReveal(Drawer& d){
         auto& m=d.model;
         CHECK(d.desk&&d.desk->Up()&&!d.opened&&m.contextualIsland&&!d.Side());
@@ -2616,6 +3300,213 @@ struct DrawerChecks {
         CHECK(!d.dodging&&!d.dodgeReturning);
         d.SyncStay();
         puts("Drawer Alt-hover routing and capture supersession preserve empty native regions");
+        return 0;
+    }
+    static int InternalCompletion(Drawer& d){
+        auto& m=d.model;
+        m.notify=d.hwnd;d.hidden=false;d.overFull=false;m.coveMotion=2;
+        d.pinNow=false;m.contextualIsland=true;
+        d.Open();d.SetPage(M::kPgLinks);
+        m.launchManaging=true;m.launchEditing=true;m.launchEditIndex=0;
+        CHECK(!m.launchLinks.empty());m.launchDraft=m.launchLinks.front();
+        m.field=M::kFieldLinkName;m.fieldEdit=L"Synthetic internal save";
+        m.ResetTextEdit();d.typing=true;d.keys=false;d.typingFrom=nullptr;
+        CHECK(m.CommitLaunchEdit()&&!m.launchEditing&&m.launchLinks.front().name==L"Synthetic internal save");
+        // Exercise the exact completion focus transition with a synthetic
+        // foreground identity. No real outside app gets activated in tests.
+        d.typing=false;CHECK(d.RetainCompletedEdit(d.hwnd));
+        CHECK(d.opened&&d.keys&&d.completedEditHold&&d.page==M::kPgLinks&&m.launchManaging);
+        CHECK(!d.RetainCompletedEdit(nullptr));
+        // A genuine outside activation, unlike Save, clears the hold and closes.
+        d.input={};d.Handle(WM_ACTIVATE,WA_INACTIVE,0);
+        CHECK(!d.opened&&!d.completedEditHold&&!d.keys);
+        // Same shared completion path applies to another internal editor.
+        d.Open();m.field=M::kFieldAlarmLabel;m.fieldEdit=L"Synthetic alarm";
+        m.CommitField();CHECK(m.field==M::kFieldNone);
+        CHECK(d.RetainCompletedEdit(d.hwnd)&&d.opened&&d.completedEditHold);
+        d.Close();CHECK(!d.opened&&!d.completedEditHold);
+        puts("Internal Save and form completion stay open; outside activation and explicit Close dismiss: PASS");
+        return 0;
+    }
+    static int LaunchTextInteraction(Drawer& d){
+        auto& m=d.model;
+        m.notify=d.hwnd;d.hidden=false;d.overFull=false;m.coveMotion=2;
+        d.Open();d.SetPage(M::kPgLinks);
+        m.launchEditing=true;m.launchEditIndex=-1;m.launchDraft={L"AlphaBeta",L"https://example.com/"};
+        m.field=M::kFieldLinkName;m.fieldEdit=m.launchDraft.name;m.ResetTextEdit();
+        d.typing=true; // simulate the explicitly acquired keyboard; no real focus/clipboard
+        d.Handle(WM_KEYDOWN,VK_HOME,1);d.Handle(WM_CHAR,L'Z',1);
+        CHECK(m.fieldEdit==L"ZAlphaBeta"&&m.textEdit.caret==1);
+        d.Handle(WM_KEYDOWN,VK_DELETE,1);CHECK(m.fieldEdit==L"ZlphaBeta");
+        d.Handle(WM_CHAR,1,1);CHECK(m.textEdit.Length()==m.fieldEdit.size());
+        d.Handle(WM_CHAR,L'Q',1);CHECK(m.fieldEdit==L"Q");
+        d.Handle(WM_ACTIVATE,WA_INACTIVE,0);
+        CHECK(m.textFocusSuspended&&!d.typing&&m.launchEditing&&m.fieldEdit==L"Q");
+        d.Handle(WM_CHAR,L'X',1);CHECK(m.fieldEdit==L"Q");
+        // Explicit reacquisition gesture state, paired with offscreen field hit tests.
+        m.textFocusSuspended=false;d.typing=true;d.Handle(WM_CHAR,L'Y',1);CHECK(m.fieldEdit==L"QY");
+        d.Handle(WM_KEYDOWN,VK_ESCAPE,1);CHECK(!m.launchEditing);
+        // Actual shortcut dispatcher: deliberately selected item moves by a
+        // single slot. Repeats, other modifiers and drag sessions cannot save.
+        const auto prior=m.launchLinks;
+        const auto registry=sys::ReadText(L"CoveLaunchLinks");
+        const std::vector<cove::launch::Link> original={{L"A",L"https://a.example/",L"i"},{L"B",L"https://b.example/",L"g"}};
+        CHECK(m.SaveLaunchLinks(original,0));
+        m.launchManaging=true;m.launchEditing=false;
+        const auto attempts=sys::shortcutSaveAttempts;
+        CHECK(!d.LaunchOrderKey(VK_DOWN,false,false,false,false));
+        CHECK(!d.LaunchOrderKey(VK_DOWN,true,true,false,false));
+        CHECK(!d.LaunchOrderKey(VK_DOWN,true,false,true,false));
+        CHECK(d.LaunchOrderKey(VK_DOWN,true,false,false,true)&&m.launchLinks==original);
+        m.launchDrag.Begin(0,10,10);
+        CHECK(d.LaunchOrderKey(VK_DOWN,true,false,false,false)&&m.launchLinks==original);
+        m.launchDrag.Reset();
+        CHECK(sys::shortcutSaveAttempts==attempts);
+        CHECK(d.LaunchOrderKey(VK_DOWN,true,false,false,false)&&m.launchSelected==1&&m.launchLinks[1]==original[0]);
+        CHECK(d.ui.Focused()==Ui::Id("launch.tile",1)&&sys::shortcutSaveAttempts==attempts+1);
+        CHECK(d.LaunchOrderKey(VK_DOWN,true,false,false,false)&&sys::shortcutSaveAttempts==attempts+1);
+        sys::failShortcutSave=true;
+        CHECK(d.LaunchOrderKey(VK_UP,true,false,false,false)&&m.launchSaveFailed&&m.launchSelected==1&&m.launchLinks[1]==original[0]);
+        sys::failShortcutSave=false;
+        CHECK(d.LaunchOrderKey(VK_UP,true,false,false,false)&&m.launchSelected==0&&m.launchLinks==original&&!m.launchSaveFailed);
+        m.launchManaging=false;CHECK(!d.LaunchOrderKey(VK_DOWN,true,false,false,false));
+        m.launchLinks=prior;CHECK(sys::TrySaveText(L"CoveLaunchLinks",registry));
+        d.Close();return LaunchTextChecks(m);
+    }
+    static int FindLaunchInteraction(Drawer& d){
+        auto& m=d.model;
+        const auto path=verification::root+L"\\find-synthetic.txt";
+        HANDLE file=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        CHECK(file!=INVALID_HANDLE_VALUE);CloseHandle(file);
+        const HWND priorNotify=m.notify;
+        m.notify=d.hwnd;d.hidden=false;d.overFull=false;m.coveMotion=2;
+        const auto oldPin=d.pinNow;const auto oldContext=m.contextualIsland;const auto oldPinnedPref=m.pinned;
+        const auto oldMock=verification::deferredFindLaunchSuccess;
+        auto prepare=[&]{
+            if(!d.opened)d.Open();
+            d.SetPage(M::kPgFind);d.findFocusRequested=false;
+            m.field=M::kFieldCommand;m.fieldEdit=path;m.coveResult=0;
+            m.indexedFind.Request(path,d.hwnd,WM_APP_INDEXEDFIND);
+            std::shared_ptr<const cove::indexed::Result> result;
+            for(int i=0;i<100;++i){
+                result=m.indexedFind.Snapshot(path);
+                if(result&&result->status==cove::indexed::Status::Ready)break;
+                Sleep(10);
+            }
+            if(!result||result->status!=cove::indexed::Status::Ready||result->hits.size()!=1)return false;
+            d.Frame();
+            return d.opened&&d.page==M::kPgFind&&m.coveFindIds.size()==1;
+        };
+        // Wheel directly over the navigation rail (old path called WheelPages)
+        // and a touchpad side swipe must keep the current query.
+        m.contextualIsland=true;d.pinNow=false;
+        d.Open();d.SetPage(M::kPgFind);d.findFocusRequested=false;
+        m.field=M::kFieldCommand;m.fieldEdit=L"all commands";m.coveResult=0;d.Frame();
+        struct CursorRestore { POINT where{}; CursorRestore(){GetCursorPos(&where);} ~CursorRestore(){SetCursorPos(where.x,where.y);} } cursorRestore;
+        const auto rail=d.RailBox();
+        const auto railOrg=d.BodyOrg((std::clamp)(d.spring.value,0.f,d.Depth()+d.overshoot));
+        POINT wheelAt{static_cast<LONG>((railOrg.x+(rail.left+rail.right)*.5f)*d.scale),
+                      static_cast<LONG>((railOrg.y+(rail.top+rail.bottom)*.5f)*d.scale)};
+        ClientToScreen(d.hwnd,&wheelAt);
+        CHECK(SetCursorPos(wheelAt.x,wheelAt.y)&&d.MouseIn());
+        const auto coords=MAKELPARAM(wheelAt.x,wheelAt.y);
+        d.Handle(WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(-WHEEL_DELTA)),coords);
+        CHECK(d.page==M::kPgFind&&m.fieldEdit==L"all commands");
+        d.Frame();
+        CHECK(d.page==M::kPgFind&&m.fieldEdit==L"all commands"&&m.coveFindScroll>0.f);
+        d.Handle(WM_MOUSEHWHEEL,MAKEWPARAM(0,WHEEL_DELTA),coords);
+        m.field=M::kFieldCommand;
+        d.Handle(WM_ACTIVATE,WA_INACTIVE,reinterpret_cast<LPARAM>(GetDesktopWindow()));
+        CHECK(d.opened&&m.field==M::kFieldCommand&&m.fieldEdit==L"all commands");
+        // Unpinned: failed launch keeps the query; no external call can occur
+        // before the post-Present dispatch of the queued Enter intent.
+        CHECK(prepare());
+        const auto count=verification::deferredFindLaunches;
+        verification::deferredFindLaunchSuccess=false;
+        m.field=M::kFieldCommand;
+        d.Handle(WM_KEYDOWN,VK_RETURN,1);
+        CHECK(m.coveFindLaunch&&m.coveFindLaunch->hit.path==path&&verification::deferredFindLaunches==count);
+        d.Frame();
+        CHECK(verification::deferredFindLaunches==count+1&&d.opened&&m.fieldEdit==path&&m.coveMessage.find(L"Could not open")!=std::wstring::npos);
+        // Superseded input cannot launch a previously queued result.
+        m.field=M::kFieldCommand;cove::Submit(m);CHECK(m.coveFindLaunch);
+        m.fieldEdit+=L"x";d.Frame();
+        CHECK(verification::deferredFindLaunches==count+1&&d.opened&&!m.coveFindLaunch);
+        // The rendered result row click uses the same deferred dispatch.
+        CHECK(prepare());
+        verification::deferredFindLaunchSuccess=true;
+        const auto resultId=Ui::Id("cv.action",800+m.coveFindIds.front());
+        auto item=std::find_if(d.ui.Items().begin(),d.ui.Items().end(),[&](const auto& hit){return hit.id==resultId;});
+        CHECK(item!=d.ui.Items().end());
+        const auto org=d.BodyOrg((std::clamp)(d.spring.value,0.f,d.Depth()+d.overshoot));
+        d.input={};
+        d.input.mouse=d.input.pressPos={org.x+(item->r.left+item->r.right)/2,org.y+(item->r.top+item->r.bottom)/2};
+        d.input.pressed=d.input.down=true;d.Frame();
+        CHECK(verification::deferredFindLaunches==count+1);
+        d.input.pressed=false;d.QueueRelease(d.input.mouse); // same release-point capture as WM_LBUTTONUP
+        d.Frame();
+        CHECK(verification::deferredFindLaunches==count+2&&!d.opened&&m.fieldEdit.empty());
+        // Pinned drawer stays available and keeps the selected query.
+        // Exercise the actual legacy pinned placement, not an inconsistent mid-frame flag change.
+        m.contextualIsland=false;m.pinned=1;d.ApplyPlace();
+        CHECK(prepare()&&d.Pinned()&&!d.PlaceStale());
+        m.field=M::kFieldCommand;cove::Submit(m);CHECK(m.coveFindLaunch);
+        d.Frame();
+        CHECK(verification::deferredFindLaunches==count+3&&d.opened&&m.field==M::kFieldNone&&m.fieldEdit==path);
+        // Real Find render/Enter/dispatch with the existing no-shell verification seam.
+        const auto savedLinks=m.launchLinks;
+        m.launchLinks={{L"ZX",L"https://example.com/"},{L"Other",L"https://example.org/"}};
+        m.field=M::kFieldCommand;m.fieldEdit=L"zx";m.coveFindSelection=-1;m.coveResult=0;m.coveFindIds.clear();
+        d.Frame();
+        CHECK(!m.coveFindIds.empty()&&m.coveFindIds.front()>=20000);
+        const int websiteId=m.coveFindIds.front();
+        cove::Submit(m);CHECK(m.coveFindLaunch&&m.coveFindLaunch->hit.target==cove::indexed::Target::Website);
+        // Reordering a saved shortcut is not a change in its identity.
+        std::swap(m.launchLinks[0],m.launchLinks[1]);
+        verification::deferredFindLaunchSuccess=false;d.Frame();
+        CHECK(verification::deferredFindLaunches==count+4&&d.opened&&m.fieldEdit==L"zx");
+        cove::Submit(m);CHECK(m.coveFindLaunch&&m.coveFindLaunch->id==websiteId);
+        m.launchLinks[1].url=L"https://example.net/";d.Frame();
+        CHECK(verification::deferredFindLaunches==count+4&&!m.coveFindLaunch&&d.opened);
+        m.coveFindSelection=-1;m.coveFindIds.clear();m.coveResult=0;d.Frame();
+        verification::deferredFindLaunchSuccess=true;
+        cove::Submit(m);CHECK(m.coveFindLaunch&&m.coveFindLaunch->hit.path==L"https://example.net/");
+        d.Frame();CHECK(verification::deferredFindLaunches==count+5&&d.opened&&m.field==M::kFieldNone);
+        CHECK(m.coveFindHistory.Entries().size()==1&&m.coveFindHistory.Entries().front().query==L"zx");
+        m.launchLinks=savedLinks;
+        d.Close();m.pinned=oldPinnedPref;m.contextualIsland=oldContext;d.pinNow=oldPin;
+        m.notify=priorNotify;
+        verification::deferredFindLaunchSuccess=oldMock;
+        DeleteFileW(path.c_str()); // only the newly-created synthetic fixture
+        puts("Find deferred Enter/click launch, failure retention, supersession and pinned behavior passed");
+        return 0;
+    }
+    // Programmatic page visits do not carry the user input rights needed by
+    // SetForegroundWindow. Exercise an explicit click on the owned field if
+    // the OS refuses that synthetic activation; don't weaken the focus check.
+    static int FocusFindByClick(Drawer& d){
+        CHECK(d.opened&&d.page==M::kPgFind);
+        auto item=std::find_if(d.ui.Items().begin(),d.ui.Items().end(),[](const auto& h){return h.id==Ui::Id("cv.command");});
+        CHECK(item!=d.ui.Items().end());
+        const auto org=d.BodyOrg((std::clamp)(d.spring.value,0.0f,d.Depth()+d.overshoot));
+        POINT target{static_cast<LONG>(std::lround((org.x+(item->r.left+item->r.right)*.5f)*d.scale)),
+                     static_cast<LONG>(std::lround((org.y+(item->r.top+item->r.bottom)*.5f)*d.scale))};
+        CHECK(ClientToScreen(d.hwnd,&target)&&WindowFromPoint(target)==d.hwnd);
+        CHECK(SetCursorPos(target.x,target.y));
+        INPUT click[2]{};click[0].type=click[1].type=INPUT_MOUSE;
+        click[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;click[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+        CHECK(SendInput(2,click,sizeof(INPUT))==2);
+        const auto until=GetTickCount64()+900;
+        while(GetTickCount64()<until){
+            MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+            if(d.NeedsFrame()){
+                HANDLE wait=d.FrameWait();if(!wait||WaitForSingleObject(wait,20)==WAIT_OBJECT_0)d.Frame();
+            }
+            if(d.model.field==M::kFieldCommand&&GetForegroundWindow()==d.hwnd)break;
+            Sleep(5);
+        }
+        CHECK(d.model.field==M::kFieldCommand&&GetForegroundWindow()==d.hwnd);
+        puts("Native Find explicit field click acquires real keyboard focus");
         return 0;
     }
     static int FindOutside(Drawer& d){
@@ -3587,7 +4478,7 @@ int Exercise(bool live) {
     }
     CHECK(m.pages == M::DefaultPages() && m.pages.size() == 6);
     CHECK(m.SlotOf(M::kPgTools) < 0 && m.SlotOf(M::kPgLaunch) < 0 && m.SlotOf(M::kPgFind) < 0);
-    CHECK(m.HoverDwell(0) == M::kCoveHoverFloor && m.peekDelay == 550);
+    CHECK(m.HoverDwell(0) == M::kCoveHoverFloor && M::kCoveHoverDefault == 400 && m.peekDelay == M::kCoveHoverDefault);
     CHECK(sys::ReadNum(L"CoveContextualIsland", 1) == 0 && sys::ReadNum(L"CovePeekMs", 1) == 0);
     int manual = m.look;
     m.followSystem = 1;
@@ -3689,11 +4580,14 @@ int Exercise(bool live) {
     CHECK(m.timerPaused && m.TimerSeconds() == 1560);
     m.fieldEdit = L"note Project ideas";
     Submit(m);
-    CHECK(m.covePage == M::kPgShelf && m.shelf.Items().size() == 1);
-    CHECK(m.shelf.Items().front().text == L"Project ideas" && !m.shelf.Keep());
+    CHECK(m.covePage == M::kPgHome && m.nowNotes && m.shelf.Items().size() == 1);
+    CHECK(m.shelf.Items().front().text == L"Project ideas" && m.shelf.Items().front().QuickNote() && !m.shelf.Keep());
+    const auto noteId=m.shelf.Items().front().id;
     CHECK(!m.shelf.AddText(L"   ") && m.shelf.AddText(L"Project ideas"));
-    CHECK(m.shelf.Items().size() == 1 && m.shelf.Items().front().count == 2);
+    CHECK(m.shelf.Items().size() == 2 && !m.shelf.Items().front().QuickNote() && m.shelf.Items().front().id!=noteId);
+    CHECK(m.shelf.Find(noteId)&&m.shelf.Find(noteId)->count==1);
     m.shelf.Remove(m.shelf.Items().front().id, false);
+    m.shelf.Remove(noteId,false);m.nowNotes=false;
     m.covePage = -1;
     m.fieldEdit = L"brightness 60";
     m.brightPct = -1;
@@ -3824,6 +4718,13 @@ int Exercise(bool live) {
     CHECK(Render(m,-1,400,600,L"SettingsInitialTabReset",200,false,Ui::Id("cq.reset",31))==0);
     CHECK(m.initialTab==0 && sys::ReadNum(L"CoveInitialTab",-1)==0);
     m.initialTab=priorInitial;sys::nums=priorInitialNumbers;m.settingsUndoSlot=-1;
+    m.setQuery=L"Find shortcut";m.setPick=true;
+    CHECK(Render(m,-1,900,412,L"SearchFindShortcut")==0);
+    CHECK(!m.detailSettings&&m.settingsGroup==4&&m.setQuery.empty());
+    m.findRegistered=true;
+    CHECK(Render(m,-1,400,680,L"FindShortcut",150)==0);
+    m.findRegistered=false;
+    CHECK(Render(m,-1,400,680,L"FindShortcutClash",150)==0);
     puts("Feature-specific search and contextual settings action checks passed");
     m.settingsFeatureBand=0;m.settingsGroup = 0;
     CHECK(Render(m, M::kPgHome, 640, 340, L"Rest") == 0);
@@ -4014,6 +4915,80 @@ int Exercise(bool live) {
     CHECK(m.shelf.RemoveCollection(workCollection)&&m.shelf.RemoveCollection(researchCollection));
     while(!m.shelf.Items().empty())m.shelf.Remove(m.shelf.Items().front().id,false);
     CHECK(ShelfCollectionStackChecks(m)==0);
+    CHECK(LaunchDragChecks(m)==0);
+    CHECK(LaunchTextChecks(m)==0);
+    CHECK(FieldLayoutChecks()==0);
+    CHECK(WeatherStatusChecks()==0);
+    CHECK(CalendarWeatherRowChecks(m,cfg)==0);
+    CHECK(Render(m, M::kPgLinks, 700, 372, L"LaunchLinksDark") == 0);
+    CHECK(Render(m, M::kPgLinks, 400, 660, L"LaunchLinksNarrow", 150, true) == 0);
+    const auto originalLinks=m.launchLinks;
+    CHECK(originalLinks.size()==14);
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchOpen",100,false,Ui::Id("launch.tile",0))==0);
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchManage",100,false,Ui::Id("launch.manage"))==0);
+    CHECK(m.launchManaging);
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchAdd",100,false,Ui::Id("launch.add"))==0);
+    CHECK(m.launchEditing&&m.field==M::kFieldLinkName);
+    m.fieldEdit=L"Documentation";m.CommitField();
+    CHECK(m.field==M::kFieldLinkUrl);
+    m.fieldEdit=L"file:///unsafe";CHECK(!m.CommitLaunchEdit()&&m.launchLinks==originalLinks);
+    m.fieldEdit=L"https://example.com/docs";
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchIconInitials",100,false,Ui::Id("launch.icon.initials"))==0);
+    CHECK(m.launchEditing&&m.launchDraft.icon==L"i"&&m.launchLinks==originalLinks);
+    CHECK(Render(m,M::kPgLinks,400,372,L"LaunchIconGlobe",150,true,Ui::Id("launch.icon.globe"))==0);
+    CHECK(m.launchDraft.icon==L"g"&&m.launchLinks==originalLinks);
+    CHECK(Render(m,M::kPgLinks,400,372,L"LaunchIconPickRequested",150,true,Ui::Id("launch.icon.image"))==0);
+    CHECK(m.launchIconPickRequested&&m.launchDraft.icon==L"g"&&m.launchLinks==originalLinks);
+    m.launchIconPickRequested=false; // only the production owner-modal dispatcher consumes it
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchSave",100,false,Ui::Id("launch.save"))==0);
+    CHECK(m.launchLinks.size()==originalLinks.size()+1&&!m.launchEditing);
+    const auto added=m.launchLinks.back();
+    CHECK(added.icon==L"g"&&cove::launch::Decode(sys::ReadText(L"CoveLaunchLinks"))==m.launchLinks);
+    const auto savedOrder=m.launchLinks;
+    CHECK(!m.MoveLaunchSelection(1));
+    CHECK(Render(m,M::kPgLinks,400,372,L"LaunchLast",150,true)==0);
+    CHECK(m.launchScroll>0&&m.launchSelected==14&&!m.launchEditing&&m.launchLinks==savedOrder);
+    CHECK(m.MoveLaunchSelection(-1));
+    CHECK(Render(m,M::kPgLinks,400,372,L"LaunchEarlier",150,true)==0);
+    CHECK(m.launchSelected==13&&m.launchLinks[13]==added);
+    CHECK(m.MoveLaunchSelection(1));
+    CHECK(Render(m,M::kPgLinks,400,372,L"LaunchLater",150,true)==0);
+    CHECK(m.launchSelected==14&&m.launchLinks==savedOrder);
+    m.launchScroll=0;
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchSelect",100,false,Ui::Id("launch.tile",0))==0);
+    CHECK(m.launchSelected==0&&!m.launchEditing);
+    CHECK(!m.MoveLaunchSelection(-1));
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchFirst",100,false)==0);
+    CHECK(m.launchLinks==savedOrder);
+    sys::failShortcutSave=true;
+    CHECK(!m.MoveLaunchSelection(1));
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchSaveFailed",100,false)==0);
+    CHECK(m.launchSaveFailed&&m.launchSelected==0&&m.launchLinks==savedOrder);
+    sys::failShortcutSave=false;
+    CHECK(m.MoveLaunchSelection(1));
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchMove",100,false)==0);
+    CHECK(m.launchLinks[1]==originalLinks[0]&&m.launchSelected==1&&!m.launchSaveFailed&&!m.launchEditing);
+    CHECK(cove::launch::Decode(sys::ReadText(L"CoveLaunchLinks"))==m.launchLinks);
+    CHECK(Render(m,M::kPgLinks,400,660,L"LaunchMoveNarrow",150,true)==0);
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchEdit",100,false,Ui::Id("launch.edit"))==0);
+    CHECK(m.launchEditing&&m.launchEditIndex==1);
+    m.fieldEdit=L"Discard edit";
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchIconDiscard",100,false,Ui::Id("launch.icon.initials"))==0);
+    CHECK(m.launchDraft.icon==L"i"&&m.launchLinks[1]==originalLinks[0]);
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchCancel",100,false,Ui::Id("launch.cancel"))==0);
+    CHECK(!m.launchEditing&&m.launchManaging&&m.launchLinks[1]==originalLinks[0]);
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchEditAgain",100,false,Ui::Id("launch.edit"))==0);
+    m.fieldEdit=L"Renamed";m.CommitField();m.fieldEdit=L"https://example.com/renamed";
+    CHECK(m.CommitLaunchEdit()&&m.launchLinks[1].name==L"Renamed");
+    CHECK(cove::launch::Decode(cove::launch::Encode(m.launchLinks))==m.launchLinks);
+    m.launchEditing=true;m.launchEditIndex=1;m.launchDraft=m.launchLinks[1];
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchRemove",100,false,Ui::Id("launch.remove"))==0);
+    CHECK(m.launchLinks.size()==originalLinks.size()&&!m.launchEditing);
+    CHECK(Render(m,M::kPgLinks,700,372,L"LaunchDone",100,false,Ui::Id("launch.manage"))==0);
+    CHECK(!m.launchManaging&&!m.launchEditing&&m.field==M::kFieldNone);
+    CHECK(cove::launch::Decode(sys::ReadText(L"CoveLaunchLinks"))==m.launchLinks);
+    m.launchLinks=originalLinks;m.launchManaging=false;m.launchScroll=0.f;m.CancelLaunchEdit();
+    puts("Launch navigation, mocked browser handoff, add/edit/reorder/remove and safe URLs passed");
     CHECK(Render(m, M::kPgLaunch, 900, 412) == 0);
     CHECK(Render(m, M::kPgLaunch, 400, 730) == 0);
     CHECK(Render(m, M::kPgHome, 720, 412, L"Idle") == 0);
@@ -4023,7 +4998,9 @@ int Exercise(bool live) {
     CHECK(Render(m, M::kPgFind, 900, 412, L"FindReview") == 0);
     m.fieldEdit = L"all commands";
     CHECK(Render(m, M::kPgFind, 900, 412, L"FindBrowse") == 0);
+    CHECK(SnipActionChecks(m)==0);
     CHECK(FindScrollChecks(m)==0);
+    CHECK(DrawerChecks::FindOffscreen()==0);
     // A retained query after pinned Find loses focus must remain passive.
     m.field=M::kFieldNone;
     m.fieldEdit = L"themes";
@@ -4441,6 +5418,7 @@ int Exercise(bool live) {
         m.sideNav=0;
         CHECK(visit(M::kPgHome));
         auto restored=hitBounds();
+        if(!EqualRect(&home,&restored)) printf("Side rail return: home=(%ld,%ld,%ld,%ld), restored=(%ld,%ld,%ld,%ld)\n",home.left,home.top,home.right,home.bottom,restored.left,restored.top,restored.right,restored.bottom);
         CHECK(EqualRect(&home,&restored));
         m.toolTab=M::kTabFocus;
         CHECK(visit(M::kPgTools));
@@ -4472,7 +5450,8 @@ int Exercise(bool live) {
             m.todos=priorTodos;m.SaveTodos();
         }
         CHECK(visit(M::kPgFind));
-        CHECK(m.field == M::kFieldCommand);
+        if(m.field!=M::kFieldCommand)CHECK(DrawerChecks::FocusFindByClick(*win)==0);
+        CHECK(m.field == M::kFieldCommand && GetForegroundWindow()==win->Hwnd());
         for (auto ch : std::wstring(L"timer 47s"))
             SendMessageW(win->Hwnd(), WM_CHAR, ch, 1);
         CHECK(m.fieldEdit == L"timer 47s");
@@ -4499,8 +5478,32 @@ int main(int argc, char **argv) {
     HR(OleInitialize(nullptr));
     CHECK(verification::Start());
     CHECK(gfx::Init(L"fonts"));
-    int rc = Exercise(argc > 1 && strcmp(argv[1], "--window") == 0);
+    int rc=0;
+    if(argc>1&&strcmp(argv[1],"--find-landing")==0)rc=DrawerChecks::FindLandingChecks();
+    else if(argc>1&&strcmp(argv[1],"--find-offscreen")==0)rc=DrawerChecks::FindOffscreen();
+    else if(argc>1&&strcmp(argv[1],"--internal-completion")==0){
+        Config cfg;cfg.hideFull=false;
+        auto m=std::make_unique<Model>(cfg);m->newsDue=false;m->tourNext=0;m->contextualIsland=true;
+        auto drawer=std::make_unique<Drawer>(cfg,*m);
+        CHECK(drawer->Create(GetModuleHandleW(nullptr)));
+        rc=DrawerChecks::InternalCompletion(*drawer);
+    }
+    else if(argc>1&&strcmp(argv[1],"--launch-text")==0){
+        Config cfg;cfg.hideFull=false;
+        auto m=std::make_unique<Model>(cfg);m->newsDue=false;m->tourNext=0;m->contextualIsland=true;
+        auto drawer=std::make_unique<Drawer>(cfg,*m);
+        CHECK(drawer->Create(GetModuleHandleW(nullptr)));
+        rc=DrawerChecks::LaunchTextInteraction(*drawer);
+    }
+    else if(argc>1&&strcmp(argv[1],"--find-interaction")==0){
+        Config cfg;cfg.hideFull=false;
+        auto m=std::make_unique<Model>(cfg);m->newsDue=false;m->tourNext=0;m->contextualIsland=true;
+        auto drawer=std::make_unique<Drawer>(cfg,*m);
+        CHECK(drawer->Create(GetModuleHandleW(nullptr)));
+        rc=DrawerChecks::FindLaunchInteraction(*drawer);
+    }else rc=Exercise(argc > 1 && strcmp(argv[1], "--window") == 0);
     gfx::Shutdown();
     OleUninitialize();
     return rc;
 }
+

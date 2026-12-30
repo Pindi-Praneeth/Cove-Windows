@@ -4,6 +4,7 @@
 #include <unordered_set>
 
 #include "shelf_ui.h"
+#include "shelf_filter_layout.h"
 #include "shelf_provenance.h"
 
 
@@ -105,6 +106,7 @@ ID2D1SolidColorBrush* Ink(Canvas& c, Color col) {
 
 struct Facts { // what a card reads out of its text, worked out once per change: a long copy was scanned up to 64k characters every frame
     uint64_t sig = 0;
+    bool detailed=false;
     std::wstring detail, head;
     sys::shelfkind::Link link;
 };
@@ -141,28 +143,6 @@ std::wstring Head(const std::wstring& s) { // the start of a text, blank lines f
         out += s[i] == L'\t' ? L' ' : s[i];
     }
     return out;
-}
-
-void Foot(Canvas& c, const D2D1_RECT_F& in, int glyph, const wchar_t* mark, const std::wstring& text, Color col) {
-    float y = in.bottom - kFootH;
-    if (glyph) c.Icon(glyph, {in.left + 6, y + kFootH / 2}, 12, col);
-    else c.Text(mark, Rect(in.left, y, 22, kFootH), Weight::Medium, 9.5f, col);
-    c.Text(text, Rect(in.left + (glyph ? 16 : 22), y, Width(in) - (glyph ? 16 : 22), kFootH), Weight::Light, 10.5f, col);
-}
-
-void Badges(Canvas& c, const Theme& t, const D2D1_RECT_F& r, const sys::ShelfItem& it, float hover, bool overArt,bool countInFooter) {
-    if (it.pinned) {
-        D2D1_POINT_2F o = {r.left + 14, r.top + 14};
-        c.Dot(o, 10, overArt ? Color{0, 0, 0, 0.45f} : t.accent.Alpha(0.18f));
-        PinMark(c, o, 12, overArt ? kWhite : t.accentHi);
-    }
-    if (it.count > 1&&!countInFooter) { // added again: a count instead of a copy
-        std::wstring n = L"×" + std::to_wstring(it.count);
-        float w = c.Measure(n, Weight::Medium, 10) + 12, x = r.right - 8 - w - 24 * hover; // steps aside for the x
-        D2D1_RECT_F chip = Rect(x, r.top + 7, w, 16);
-        c.Fill(chip, 8, overArt ? Color{0, 0, 0, 0.45f} : t.track);
-        c.Text(n, chip, Weight::Medium, 10, overArt ? kWhite : t.textDim, Align::Center);
-    }
 }
 
 const Art* ThumbOf(Canvas& c, Model& m, const sys::ShelfItem& it, size_t slot, bool big) {
@@ -368,20 +348,27 @@ static std::wstring Scan(const sys::ShelfItem& it) { // Detail's own work, done 
     return words > 1 ? std::to_wstring(words) + L" words" : std::to_wstring(it.text.size()) + L" characters";
 }
 
-static const Facts& FactsOf(const sys::ShelfItem& it) {
+static Facts& FactsOf(const sys::ShelfItem& it) {
     uint64_t sig = Sig(it);
     auto found = facts.find(it.id);
     if (found != facts.end() && found->second.sig == sig) return found->second;
     if (facts.size() >= kFactsMax) facts.clear();
     Facts& f = facts[it.id];
     f.sig = sig;
-    f.detail = Scan(it);
+    f.detail.clear();f.detailed=false;
     f.head = it.HasFiles() || it.kind==sys::ShelfKind::Link ? std::wstring() : Head(it.text);
     f.link = it.kind == sys::ShelfKind::Link ? sys::shelfkind::ReadLink(it.text) : sys::shelfkind::Link{};
     return f;
 }
 
-std::wstring Detail(const sys::ShelfItem& it) { return FactsOf(it).detail; }
+std::wstring Detail(const sys::ShelfItem& it) {
+    auto& f=FactsOf(it);
+    if(!f.detailed){
+        f.detail=it.kind==sys::ShelfKind::Link?f.link.type:Scan(it);
+        f.detailed=true;
+    }
+    return f.detail;
+}
 
 // Local vector symbols, not fetched favicons or claims about an exact
 // official logo. The URL label separately identifies the verified host.
@@ -446,97 +433,84 @@ void DrawSourceIcon(Canvas& c,Model& m,const std::wstring& source,D2D1_POINT_2F 
     else c.Icon(SourceGlyph(source),centre,size,dim);
 }
 
-void Card(PageCtx& p, const D2D1_RECT_F& r, const sys::ShelfItem& it, float hover, bool target) {
-    using K = sys::ShelfKind;
-    Canvas& c = p.ui.C();
-    const Theme& t = p.shell;
-    Model& m = p.m;
-    // The hit area stays constant; selection uses a single, clear outline.
-    c.Fill(r, kRadius, t.card.Mix(t.cardHi, .22f + .42f * hover));
-    D2D1_RECT_F in = Inset(r, 10, 9);
-    auto source=sys::shelfmeta::SourceShort(it.sourceApp);
+void Card(PageCtx& p,const D2D1_RECT_F& r,const sys::ShelfItem& it,float hover,bool target){
+    using K=sys::ShelfKind;
+    Canvas& c=p.ui.C();const Theme& t=p.shell;Model& m=p.m;
+    c.Fill(r,kRadius,t.card.Mix(t.cardHi,.22f+.42f*hover));
+    auto in=Inset(r,10,9);
+    const auto lane=cove::ShelfCardActions(r.right);
+    const float footerY=r.bottom-cove::kShelfActionEdge-cove::kShelfCardAction*.5f;
+    float labelX=in.left;
     const auto* collection=m.shelf.FindCollection(it.collection);
-    const bool imageCard=it.kind==K::Image&&!it.Stack();
-    const float noteRoom=imageCard&&!it.note.empty()?14.f:0.f;
-    bool collectionIcon=false;
-    if(collection){
-        const auto combined=source+L" · "+collection->name;
-        if(c.Measure(combined,Weight::Regular,10.5f)<=Width(in)-37-noteRoom)source=combined;
-        else collectionIcon=true;
+    // One quiet metadata label; all provenance/count details remain in Preview.
+    auto label=collection?collection->name:sys::shelfmeta::SourceCardLabel(it.sourceApp);
+    if(it.pinned){PinMark(c,{labelX+6,footerY},12,t.accentHi);labelX+=14;}
+    else if(!label.empty()&&lane.metadataRight-labelX>=36){
+        if(collection)c.Icon(glyph::Folder,{labelX+6,footerY},12,t.accentHi);
+        else DrawSourceIcon(c,m,it.sourceApp,{labelX+6,footerY},12,t.textDim);
+        labelX+=14;
     }
-    // Same compact metadata row; real cached owner icon when verified.
-    DrawSourceIcon(c,m,it.sourceApp,{in.left+6.f,in.bottom-7},12,t.textDim);
-    c.Text(source,Rect(in.left+14,in.bottom-14,(std::max)(0.f,Width(in)-37-noteRoom-(collectionIcon?14.f:0.f)),14),Weight::Regular,10.5f,t.textDim);
-    if(noteRoom>0)c.Icon(glyph::Edit,{in.right-29,in.bottom-7},10,t.accentHi);
-    if(collectionIcon)c.Icon(glyph::Folder,{in.right-29-noteRoom,in.bottom-7},11,t.accentHi);
-    c.Icon(kOpenGlyph,{r.right-16,r.bottom-16},13,t.textDim);
-    in.bottom-=16; // independent metadata line, never drawn over the preview or note
-    uint64_t key = it.id << 4;
-    const Art* art = it.HasFiles() && !it.Stack() ? ThumbOf(c, m, it, 0, false) : nullptr;
-    const wchar_t* gone = Missing(m, it);
-    bool bleed = false; // images have their own content pane; metadata always has a flat footer
-    Color dim = t.textDim;
-    const bool imageFull=imageCard&&art&&!art->icon&&!gone;
-    if (imageFull) {
-        // Whole image, directly on one flat card. Reserve a compact footer;
-        // avoid decorative plates, extra insets and corner clipping.
-        const D2D1_RECT_F pic={r.left+5,r.top+5,r.right-5,in.bottom-18};
-        Cover(c,art->bmp.Get(),art->brush.Get(),pic,0,1,true);
-        const auto count=it.count>1?L"×"+std::to_wstring(it.count):std::wstring();
-        const float countW=count.empty()?0.f:c.Measure(count,Weight::Medium,10)+6;
-        c.Text(it.Name(),Rect(in.left,in.bottom-16,Width(in)-countW,16),Weight::Medium,11.5f,t.text);
-        if(!count.empty())c.Text(count,Rect(in.right-countW,in.bottom-16,countW,16),Weight::Medium,10,t.textDim,Align::Right);
-    } else if (it.Stack()) {
-        const float side=(std::min)(42.f,Width(in)*.38f);
-        auto tile=Rect(in.left,in.top+13,side,side);
-        // The virtual folder is recognizably different from a single file.
+    if(!label.empty()&&lane.metadataRight>labelX)
+        c.Text(label,{labelX,footerY-7,lane.metadataRight,footerY+7},Weight::Regular,10.5f,t.textDim);
+    in.bottom=r.bottom-30;
+    const uint64_t key=it.id<<4;
+    const Art* art=it.HasFiles()&&!it.Stack()?ThumbOf(c,m,it,0,false):nullptr;
+    const wchar_t* gone=Missing(m,it);
+    const bool imageFull=it.kind==K::Image&&!it.Stack()&&art&&!art->icon&&!gone;
+    std::wstring status;
+    if(it.textCut)status=L"First 16 MB only";
+    else if(gone)status=gone;
+    else if(!it.note.empty())status=it.note;
+    const bool noteStatus=!it.textCut&&!gone&&!it.note.empty();
+    auto content=in;content.bottom-=status.empty()?0.f:kFootH+2.f;
+    const auto dim=t.textDim;
+    if(imageFull){
+        const D2D1_RECT_F pic={r.left+5,r.top+5,r.right-5,content.bottom-17};
+        if(Height(pic)>0)Cover(c,art->bmp.Get(),art->brush.Get(),pic,0,1,true);
+        c.Text(it.Name(),Rect(content.left,content.bottom-16,Width(content),16),Weight::Medium,11.5f,t.text);
+    }else if(it.Stack()){
+        const float side=(std::min)(42.f,Width(content)*.38f);
+        auto tile=Rect(content.left,content.top+8,side,side);
         c.Fill(tile,8,t.accent.Alpha(.12f));
         c.Icon(glyph::Folder,{tile.left+side*.5f,tile.top+side*.5f},side*.78f,t.accentHi,true);
-        auto count=std::to_wstring(it.files.size());
-        c.Dot({tile.right-5,tile.bottom-5},10,t.accent);
-        c.Text(count,Rect(tile.right-15,tile.bottom-15,20,20),Weight::Medium,10,t.onAccent,Align::Center);
-        c.Text(L"Stack",Rect(tile.right+7,in.top+15,Width(in)-side-7,18),Weight::Semi,12,t.text);
-        c.Text(it.files[0].name,Rect(tile.right+7,in.top+33,Width(in)-side-7,18),Weight::Regular,10.5f,t.textDim);
-        Foot(c,in,KindGlyph(it),nullptr,gone?std::wstring(gone):Detail(it),dim);
-    } else if (it.HasFiles()) { // one file: its icon on frosted glass
-        const float kTile=(std::max)(22.f,(std::min)(40.f,Height(in)-48));
-        float cx = (r.left + r.right) / 2;
-        D2D1_RECT_F tile = Rect(cx - kTile / 2, in.top + 2, kTile, kTile);
-        FilePreview(c, tile, 9, art, KindGlyph(it), t);
-        if (gone) c.Fill(tile, 13, t.card.Alpha(kGoneVeil));
-        c.Text(it.Name(), Rect(in.left, tile.bottom + 3, Width(in), 17), Weight::Medium, 12, gone ? t.textDim : t.text, Align::Center);
-        c.Text(gone ? std::wstring(gone) : Detail(it), Rect(in.left, tile.bottom + 20, Width(in), 14), Weight::Light, 10.5f, dim, Align::Center);
-    } else if (it.kind == K::Color) {
-        D2D1_RECT_F sw = {in.left, in.top, in.right, in.bottom - kFootH - 20};
-        c.Fill(sw, 11, Color::Rgb(it.rgb));
-        c.Stroke(sw, 11, kWhite.Alpha(0.18f), 1);
-        c.Text(sys::shelfkind::ColorText(it.rgb, 0), Rect(in.left, sw.bottom + 4, Width(in), 16), Weight::Medium, 12.5f, t.text);
-        Foot(c, in, kColorGlyph, nullptr, Detail(it), dim);
-    } else if (it.kind == K::Link) {
-        const sys::shelfkind::Link& l = FactsOf(it).link;
-        D2D1_POINT_2F b = {in.left + 11, in.top + 11};
-        LinkOriginBadge(c,t,b,22,l.origin);
-        c.Text(l.site, Rect(in.left + 28, in.top + 2, Width(in) - 28, 18), Weight::Medium, 12, t.text);
-        const auto& heading = it.copiedTitle.empty() ? it.copiedDescription : it.copiedTitle;
-        Para(c, heading.empty() ? l.title : heading, {in.left, in.top + 28, in.right, in.bottom - kFootH - 4}, Weight::Regular, 12, t.text.Mix(t.textDim, 0.2f), key | 1);
-        Foot(c,in,0,L"↗",heading.empty() ? L"Address · "+l.type : L"Copied HTML",dim);
-    } else {
-        bool code = it.kind == K::Code;
-        Para(c, FactsOf(it).head, {in.left, in.top, in.right, in.bottom - kFootH - 4}, Weight::Regular, code ? 10.5f : 12, code ? t.text.Mix(t.textDim, 0.35f) : t.text,
-             key | 2, code);
-        Foot(c, in, code ? 0 : glyph::Note, L"</>", Detail(it), dim);
+        c.Text(it.Name(),Rect(tile.right+7,content.top+10,Width(content)-side-7,18),Weight::Semi,12,t.text);
+        c.Text(it.files[0].name,Rect(tile.right+7,content.top+29,Width(content)-side-7,18),Weight::Regular,10.5f,dim);
+    }else if(it.HasFiles()){
+        const float tileSize=(std::max)(16.f,(std::min)(40.f,Height(content)-37.f));
+        const float cx=(r.left+r.right)*.5f;
+        auto tile=Rect(cx-tileSize*.5f,content.top+1,tileSize,tileSize);
+        FilePreview(c,tile,9,art,KindGlyph(it),t);
+        if(gone)c.Fill(tile,13,t.card.Alpha(kGoneVeil));
+        const auto name=Rect(content.left,tile.bottom+2,Width(content),17);
+        c.Text(it.Name(),name,Weight::Medium,12,gone?dim:t.text,Align::Center);
+        const auto detail=Rect(content.left,name.bottom,Width(content),14);
+        if(!gone&&detail.bottom<=content.bottom)c.Text(Detail(it),detail,Weight::Regular,10.5f,dim,Align::Center);
+    }else if(it.kind==K::Color){
+        const D2D1_RECT_F sw={content.left,content.top,content.right,content.bottom-20};
+        if(Height(sw)>0){c.Fill(sw,9,Color::Rgb(it.rgb));c.Stroke(sw,9,kWhite.Alpha(.18f),1);}
+        c.Text(sys::shelfkind::ColorText(it.rgb,0),Rect(content.left,content.bottom-17,Width(content),17),Weight::Medium,12.5f,t.text);
+    }else if(it.kind==K::Link){
+        const auto& link=FactsOf(it).link;
+        LinkOriginBadge(c,t,{content.left+11,content.top+11},22,link.origin);
+        c.Text(link.site,Rect(content.left+28,content.top+2,Width(content)-28,18),Weight::Medium,12,t.text);
+        const auto& heading=it.copiedTitle.empty()?it.copiedDescription:it.copiedTitle;
+        Para(c,heading.empty()?link.title:heading,{content.left,content.top+28,content.right,content.bottom},
+             Weight::Regular,12,t.text.Mix(dim,.2f),key|1);
+    }else{
+        const bool code=it.kind==K::Code;
+        Para(c,FactsOf(it).head,content,Weight::Regular,code?10.5f:12,code?t.text.Mix(dim,.25f):t.text,key|2,code);
     }
-    if (!it.note.empty()&&!imageFull) { // image notes are indicated in the source row, full text in details
-        D2D1_RECT_F nr = Rect(in.left, in.bottom - kFootH, Width(in), kFootH);
-        c.Fill(Inset(nr, -6, -2), 6, bleed ? Color{0, 0, 0, 0.55f} : t.cardHi.Mix(t.accent, 0.10f)); // over the footer it replaces
-        c.Icon(glyph::Edit, {nr.left + 6, nr.top + kFootH / 2}, 11, bleed ? kWhite : t.accentHi);
-        c.Text(it.note, Rect(nr.left + 16, nr.top, Width(nr) - 16, kFootH), Weight::Regular, 10.5f, bleed ? kWhite : t.accentHi);
+    if(!status.empty()){
+        auto nr=Rect(in.left,in.bottom-kFootH,Width(in),kFootH);
+        if(noteStatus)c.Icon(glyph::Edit,{nr.left+6,nr.top+kFootH*.5f},11,t.accentHi);
+        c.Text(status,{nr.left+(noteStatus?16.f:0.f),nr.top,nr.right,nr.bottom},
+               Weight::Medium,10.5f,(noteStatus||it.textCut)?t.accentHi:dim);
     }
     c.Stroke(r,kRadius,target?t.accentHi:t.hairTop.Mix(t.accent.Alpha(.72f),hover),target?1.6f:1);
-    Badges(c, t, r, it, hover, bleed,imageFull);
 }
 
 bool MatchesScope(const sys::ShelfItem& it,const View& v) {
+    if(it.QuickNote()||it.InHistory()!=v.history)return false;
     if(!sys::shelfmeta::MatchesCollection(it.collection,v.collection))return false;
     if(v.sourceFilter.empty())return true;
     if(v.sourceFilter==L"\x1f")return it.sourceApp.empty();

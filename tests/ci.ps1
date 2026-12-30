@@ -20,13 +20,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Production build failed.' }
     & .\test-native.cmd
     if ($LASTEXITCODE -ne 0) { throw 'Native regression checks failed.' }
+    & .\build\checks.exe --find-offscreen
+    if ($LASTEXITCODE -ne 0) { throw 'Offscreen Find and rapid-tab checks failed.' }
+    & .\build\checks.exe --find-interaction
+    if ($LASTEXITCODE -ne 0) { throw 'Find interaction regression failed.' }
     # The ordinary native run renders offscreen; explicitly exercise real HWND ownership and geometry.
     & .\build\checks.exe --window
     if ($LASTEXITCODE -ne 0) { throw 'Native window interaction checks failed.' }
     & pwsh -NoProfile -File tests\run.ps1
     if ($LASTEXITCODE -ne 0) { throw 'Deterministic timer checks failed.' }
     # Portable pure logic used directly by the native UI. Compile with MSVC as well.
-    foreach ($test in @('monitor_placement_test','shelf_meta','shelf_filter_layout_test','link_preview','lyric_handoff_test','shelf_provenance','initial_tab_test','side_island_placement_test','lyric_preload_test','shelf_thumbnail_policy','now_tasks_layout_test','present_motion_test','find_results_layout_test','pin_rail_test','bt_orbit_layout_test','bt_orbit_motion_test','editor_context_test','pin_media_controls_test','shelf_capture_cue','dashboard_insights_test','attention_policy_test','media_session_policy_test','media_art_gap_test','screen_time_test','completion_test','now_media_layout_test','screen_time_daily_test','safety_test','game_art_policy_test','weather_request_policy_test','appearance_policy_test','stage_cover_motion_test','weather_landscape_motion_test','calendar_layout_test','interaction_motion_test','audio_signal_test')) {
+    foreach ($test in @('monitor_placement_test','shelf_meta','shelf_filter_layout_test','link_preview','lyric_handoff_test','shelf_provenance','initial_tab_test','launch_links_test','side_island_placement_test','lyric_preload_test','shelf_thumbnail_policy','now_tasks_layout_test','present_motion_test','find_results_layout_test','indexed_find_policy_test','pin_rail_test','bt_orbit_layout_test','bt_orbit_motion_test','editor_context_test','pin_media_controls_test','shelf_capture_cue','dashboard_insights_test','attention_policy_test','media_session_policy_test','media_art_gap_test','screen_time_test','completion_test','now_media_layout_test','screen_time_daily_test','safety_test','game_art_policy_test','weather_request_policy_test','appearance_policy_test','stage_cover_motion_test','weather_landscape_motion_test','calendar_layout_test','interaction_motion_test','audio_signal_test','render_idle_policy_test','brightness_request_policy_test','find_rank_test','find_web_test','launch_drag_policy','find_result_visual_test','find_icon_size_test','find_file_icon_policy_test','snip_action_layout_test','launch_icon_policy_test','text_entry_test','field_layout_policy_test','notice_policy_test','find_landing_test','shelf_serialize_escape_test','primary_nav_order_test','hover_intent_test')) {
         if (!(Test-Path -LiteralPath ("tests/" + $test + ".cpp"))) { throw "Missing 0.5.0 test: $test" }
         & cl.exe /nologo /std:c++20 /W4 /WX /EHsc /utf-8 /DNOMINMAX /Isrc "/Fo:build/tests/$test.obj" "/Fe:build/tests/$test.exe" "tests/$test.cpp"
         if ($LASTEXITCODE -ne 0) { throw "Test compilation failed: $test" }
@@ -34,6 +38,19 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Test failed: $test" }
         Write-Output "$test passed"
     }
+
+    # Real Windows Search worker: synthetic filename, exact local test path,
+    # cancellation/reuse. An unindexed runner is an explicit supported fallback.
+    & cl.exe /nologo /std:c++20 /EHsc /MT /W4 /WX /permissive- /utf-8 /DNOMINMAX /Fo:build\indexed_find_native_test.obj /Fe:build\indexed_find_native_test.exe tests\indexed_find_native_test.cpp release\obj\indexed_find.obj release\obj\indexed_find_catalog.obj uuid.lib ole32.lib oleaut32.lib shell32.lib user32.lib shlwapi.lib
+    if ($LASTEXITCODE -ne 0) { throw 'Indexed Find native test compilation failed.' }
+    & (Join-Path $root 'build/indexed_find_native_test.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'Indexed Find native regression failed.' }
+
+    # Staged-search regression uses the production worker with a deterministic provider fixture.
+    & cl.exe /nologo /std:c++20 /DCOVE_FIND_FIXTURE /O2 /EHsc /MT /W4 /WX /permissive- /utf-8 /DNOMINMAX /Isrc /Fo:build\ /Fe:build\indexed_find_staged_test.exe tests\indexed_find_staged_test.cpp src\indexed_find.cpp src\indexed_find_catalog.cpp uuid.lib ole32.lib oleaut32.lib shell32.lib user32.lib shlwapi.lib
+    if ($LASTEXITCODE -ne 0) { throw 'Staged Find fixture compilation failed.' }
+    & (Join-Path $root 'build/indexed_find_staged_test.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'Staged Find regression failed.' }
 
     # Exercise the packaged executable, including genuine OLE Shelf operations
     # in the production verification profile (isolated temporary files only).
@@ -177,7 +194,7 @@ try {
     $review = @('900-FinalMediaSeekable.png','720-SearchAppIcon.png','400-AppearanceWhiteAppIcon.png','400-AppearanceBlackAppIcon.png','900-FinalMediaSourceHover.png','400-FinalMediaSourceHoverTall.png','640-FinalMediaSourceHoverCompact.png','400-FinalMediaTallSeekable.png','900-FinalMediaNonseekable.png','900-FinalMediaUnknownTimeline.png','400-FinalMediaTallUnknown.png','400-NowMediaCompact.png','700-NowMediaWide.png','760-NowUnifiedHeight.png','900-TodayUnifiedHeight.png','900-ControlsUnifiedHeight.png','900-DashboardUnifiedHeight.png','900-DashboardReview.png','900-DashboardPersonalWorkspace.png','760-DashboardInsights.png','400-DashboardInsightsNarrow.png','900-DashboardInsightsSide.png','900-DashboardSession.png','900-DashboardSideNav.png','900-ControlsSideNav.png','400-SideNavFallback.png','400-DashboardNarrow.png','760-DashboardEditor.png','400-DashboardEditorNarrow.png','760-DashboardWorkOnly.png','760-CompactTimer.png','760-FocusCustomSetup.png','760-CompactFocus.png','900-CompactFocusSide.png','760-CompactWatch.png',
       '720-ControlsUnavailable.png','720-ControlsAvailable.png','900-ControlsWide.png','400-ControlsNarrow.png','900-TodayReview.png','400-TodayNarrow.png','900-SystemActionsReview.png','900-TimerReview.png','900-ToolsStableFocus.png','900-ToolsStableAlarm.png','900-FindReview.png','900-FindBrowse.png','900-FindScrollEnd.png','400-FindScrollEnd.png','520-BluetoothOrbitStart.png','520-BluetoothOrbitEnd.png','250-BluetoothOrbitStart.png','250-BluetoothOrbitEnd.png','660-BluetoothOrbitStart.png','660-BluetoothOrbitEnd.png','175-AcceptanceCornersScan.png',
       '720-NowEdit.png','400-NowEditNarrow.png','720-NowAltShortcuts.png','720-NowReview.png','700-NowActiveCompact.png','700-ControlsCompact.png','island-100-dark-1.png','island-100-dark-2.png','island-100-dark-4.png','island-100-dark-5.png','island-100-dark-6.png',
-      '900-Dashboard-light-100.png','900-Settings-0.png','900-Settings-1.png','900-Settings-2.png','900-Settings-3.png','900-Settings-4.png','900-Settings-5.png','400-Settings-0.png','400-Settings-1.png','900-SearchInitialTab.png','400-SettingsInitialTabSelected.png','900-PreferencesCompact.png','400-PreferencesCompact.png','900-PreferencesCompactEnd.png','400-PreferencesCompactEnd.png','400-Settings-2.png','400-Settings-3.png','400-Settings-4.png','400-Settings-5.png','900-SettingsMedia.png','900-SettingsModules.png','400-SettingsModulesNarrow.png','760-SettingsThemes.png','400-SettingsThemesNarrow.png','320-SettingsThemesCompact.png','400-SettingsThemesPreview.png','760-SettingsThemesSelection.png','760-SettingsThemesRevert.png','800-ShelfLibrary.png','400-ShelfLibraryNarrow.png','320-ShelfFiltersCompact.png','800-ShelfCollections.png','400-ShelfCollectionsNarrow.png','800-ShelfCollectionsScroll.png','900-SearchCompactDrop.png','900-SearchIslandLyrics.png','900-Scenes.png','400-Scenes.png','640-Shelf.png','720-Drop.png','400-DropStill.png','900-DashboardProductCompact.png','760-NowCompactProduct.png','700-NowSingleTask.png','400-NowSingleTask.png','700-NowScrolledTasks.png','400-NowScrolledTasks.png','700-NowAgendaThree.png','400-NowAgendaThree.png','700-NowAgendaCompose.png','400-NowAgendaCompose.png','island-100-dark-7.png','island-100-dark-8.png','island-100-dark-9.png','island-100-dark-10.png','island-100-dark-11.png','island-150-dark-12.png','900-SearchMusicAdaptive.png','900-ThemeSelection.png','900-NetworkMetrics.png','720-NetworkMetrics.png','720-DropSuccess.png','320-MixerScroll.png','900-CalendarSpacing.png','400-CalendarSpacing.png')
+      '900-Dashboard-light-100.png','900-Settings-0.png','900-Settings-1.png','900-Settings-2.png','900-Settings-3.png','900-Settings-4.png','900-Settings-5.png','400-Settings-0.png','400-Settings-1.png','900-SearchInitialTab.png','400-SettingsInitialTabSelected.png','900-PreferencesCompact.png','400-PreferencesCompact.png','900-PreferencesCompactEnd.png','400-PreferencesCompactEnd.png','400-Settings-2.png','400-Settings-3.png','400-Settings-4.png','400-Settings-5.png','900-SettingsMedia.png','900-SettingsModules.png','400-SettingsModulesNarrow.png','760-SettingsThemes.png','400-SettingsThemesNarrow.png','320-SettingsThemesCompact.png','400-SettingsThemesPreview.png','760-SettingsThemesSelection.png','760-SettingsThemesRevert.png','800-ShelfLibrary.png','400-ShelfLibraryNarrow.png','320-ShelfFiltersCompact.png','800-ShelfCollections.png','400-ShelfCollectionsNarrow.png','800-ShelfCollectionsScroll.png','900-SearchCompactDrop.png','900-SearchIslandLyrics.png','900-Scenes.png','400-Scenes.png','640-Shelf.png','720-Drop.png','400-DropStill.png','900-DashboardProductCompact.png','760-NowCompactProduct.png','700-NowSingleTask.png','400-NowSingleTask.png','700-NowScrolledTasks.png','400-NowScrolledTasks.png','700-NowAgendaThree.png','400-NowAgendaThree.png','700-NowAgendaCompose.png','400-NowAgendaCompose.png','island-100-dark-7.png','island-100-dark-8.png','island-100-dark-9.png','island-100-dark-10.png','island-100-dark-11.png','island-150-dark-12.png','900-SearchMusicAdaptive.png','900-ThemeSelection.png','900-NetworkMetrics.png','720-NetworkMetrics.png','720-DropSuccess.png','320-MixerScroll.png','900-CalendarSpacing.png','400-CalendarSpacing.png','400-FindTextCaret.png','900-CalendarWeatherRow.png','MotionCueMid.png')
     $reviewPaths = @(foreach ($name in $review) {
         $path = Join-Path 'build' $name
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing render review: $name" }
@@ -185,7 +202,7 @@ try {
     })
     Compress-Archive -Path $reviewPaths -DestinationPath (Join-Path $output 'UI-review.zip')
     $summary = @(
-        "Cove $version", "Source: $commit", 'Unsigned Windows x64 test build.',
+        "Cove $version", "Source: $commit", 'Unsigned Windows x64 build.',
         'Passed: production MSVC build (/W4 /WX), native regression checks, native window ownership and geometry checks, production window and Shelf verification, deterministic timer checks, controlled idle process fixture (see PERF-REPORT.json), installer integrity, overwrite refusal, interrupted-copy recovery, retry, settings protection and disposable side-by-side INI migration.',
         'MOTION.csv reports animation-enabled frame completion intervals, CPU submission duration and absolute steps on the hosted runner. These are independent of the reduced-motion resource loop and do not measure physical display refresh.',
         'Not verified by this job: physical input, mixed-DPI displays, real media/device integration, actual notifications, sleep/resume, physical long-running performance, or real-profile upgrade migration (use a new folder; in-place installer upgrades are deliberately refused).',
@@ -193,10 +210,17 @@ try {
         '0.5.6 acceptance: enable Resource Spotlight and Attention in Customize, inspect Insights at wide/narrow widths, return to Overview and close the drawer; verify quiet idle, synthetic unavailable readings, and real local device readings without false all-clear. Copy a harmless HTTPS link with matching HTML, explicitly request Read copied details, then change the clipboard, disable capture, retry a duplicate, delete or restart and verify matching-only local behavior. No remote website fetch is enabled.'
     )
     $summary | Set-Content -LiteralPath (Join-Path $output 'VALIDATION.txt') -Encoding utf8
+    if ($version -eq '0.5.44') {
+        Copy-Item -LiteralPath 'docs/benchmarks/0.5.44/REPORT.md' -Destination (Join-Path $output 'BENCHMARK-REPORT.md')
+        Copy-Item -LiteralPath 'docs/benchmarks/0.5.44/RESULTS.json' -Destination (Join-Path $output 'BENCHMARK-RESULTS.json')
+        Copy-Item -LiteralPath '.github/release-notes.md' -Destination (Join-Path $output 'RELEASE-NOTES.md')
+        Compress-Archive -Path 'docs/benchmarks/0.5.44/*' -DestinationPath (Join-Path $output 'BENCHMARK-EVIDENCE.zip')
+    }
     Get-ChildItem -LiteralPath $output -File | Sort-Object Name | ForEach-Object {
         '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
     } | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii
-    Write-Output "Private test artifact ready: $prefix"
+    Write-Output "Verified test artifact ready: $prefix"
 } finally {
     Pop-Location
 }
+

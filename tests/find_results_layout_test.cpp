@@ -1,9 +1,48 @@
 #include "../src/find_results_layout.h"
+#include "../src/find_edit.h"
 #include <cassert>
 #include <cstdio>
 
 int main(){
+    cove::FindEdit edit;
+    std::wstring line=L"ab cd";
+    edit.Move(line,false,false,false);
+    assert(edit.caret==4&&edit.Type(line,L'X',120)&&line==L"ab cXd");
+    edit.Move(line,false,true,true);
+    assert(edit.Start()==3&&edit.Length()==2);
+    assert(edit.Paste(line,L"Z\nignored",120)&&line==L"ab Zd"&&edit.caret==4);
+    edit.Move(line,false,false,true);assert(edit.caret==3);
+    edit.Move(line,false,false,true);assert(edit.caret==0);
+    edit.Move(line,true,false,true);assert(edit.caret==3);
+    edit.Set(line,line.size(),true);assert(edit.Length()==2);
+    edit.Move(line,false,false,false);assert(edit.caret==3&&edit.Length()==0);
+    assert(edit.Erase(line,true,true)&&line==L"ab ");
+    edit.All(line);assert(!edit.Paste(line,L"\n",120)&&edit.Length()==3);
+    assert(edit.Type(line,L'a',120)&&line==L"a");
+    assert(!edit.Type(line,0xd83d,3)&&edit.Type(line,0xde00,3));
+    assert(line.size()==3&&edit.caret==3);
+    edit.Move(line,false,false,false);assert(edit.caret==1);
+    edit.Move(line,true,true,false);assert(edit.Length()==2);
+    assert(edit.Erase(line,false)&&line==L"a"&&edit.caret==1);
+    const wchar_t pair[]={0xd83d,0xde00,0};
+    assert(!edit.Paste(line,pair,2)&&line==L"a");
+    assert(!edit.Type(line,0xde00,120));
+    assert(edit.Erase(line,false)&&line.empty()&&!edit.Erase(line,true));
+    assert(edit.Paste(line,L"  alpha\t beta\r\nmore",120)&&line==L"  alpha beta");
+    assert(edit.Erase(line,false,true)&&line==L"  alpha ");
+    edit.Set(line,0);edit.Set(line,4,true);
+    assert(!edit.Insert(line,L"  al",120)&&edit.caret==4&&!edit.Length());
     using cove::FindResultsLayout;
+    using cove::FindWheelRoute;
+    assert(cove::RouteFindWheel(false,false,true)==FindWheelRoute::Ordinary);
+    assert(cove::RouteFindWheel(true,false,true)==FindWheelRoute::Scroll);
+    assert(cove::RouteFindWheel(true,true,true)==FindWheelRoute::Ignore);
+    assert(cove::RouteFindWheel(true,false,false)==FindWheelRoute::Ignore);
+    assert(cove::FindInteractionProtected(true,false,false,100,0));
+    assert(cove::FindInteractionProtected(false,true,false,100,0));
+    assert(cove::FindInteractionProtected(false,false,true,100,101));
+    assert(!cove::FindInteractionProtected(false,false,false,100,101));
+    assert(!cove::FindInteractionProtected(false,false,true,101,101));
     for(int count:{1,2,6,13,42,100})for(int cols:{1,2})for(float height:{24.f,49.f,97.f,150.f,234.f,400.f}){
         const FindResultsLayout layout{count,cols,height};
         for(int i=0;i<count;++i){

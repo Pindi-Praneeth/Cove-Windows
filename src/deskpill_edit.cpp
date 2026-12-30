@@ -377,7 +377,7 @@ void DeskPill::Finish(bool save) {
     if (!editing) return;
     if(entryPending){finishRequest=save?1:0;Poke();return;}
     if (studio) {
-        model.faceSearch = false;
+        model.faceSearch = false;model.textFocusSuspended=false;model.ResetTextEdit();
         input = Input{}; // a last click can't land on what's fading
     } else {
         if(model.contextualIsland){exitSpec=spec;exitItemsCtx=itemsCtx;exitPreviewApps=previewApps;exitPreviewIdle=previewIdle;}

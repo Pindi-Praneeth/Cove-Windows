@@ -10,6 +10,15 @@ int main(){
  assert(Admits(3,3));
  assert(!Admits(3,0)&&!Admits(3,4)); // disable, disable/re-enable
  assert(!Admits(3,2));
+ using sys::shelfcue::NewSequence;
+ assert(!NewSequence(0,0)&&!NewSequence(12,12)); // absent data, pre-enable or paused clipboard
+ assert(NewSequence(13,12)&&NewSequence(1,0xffffffffu)); // next sequence, including wrap
+ using sys::shelfcue::InHistory;
+ using sys::shelfcue::MergeCaptureOrigin;
+ assert(InHistory(true,false)&&!InHistory(true,true)); // pin, note or collection promotes to Saved
+ assert(!InHistory(false,false)&&!InHistory(false,true)); // explicit drops, legacy
+ assert(MergeCaptureOrigin(true,true)&&!MergeCaptureOrigin(true,false));
+ assert(!MergeCaptureOrigin(false,true)&&!MergeCaptureOrigin(false,false));
  assert(Accepted(3,3,true,{42},exists)==42);
  assert(Accepted(3,3,true,{0},exists)==0); // duplicate Push returns 0
  assert(Accepted(3,3,true,{7},exists)==0); // trimmed/deleted

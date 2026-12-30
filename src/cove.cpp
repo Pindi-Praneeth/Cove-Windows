@@ -1,3 +1,7 @@
+#include "primary_nav_order.h"
+#include "find_landing_layout.h"
+#include "text_entry.h"
+#include "duration.h"
 // Cove's desktop shell. The same views serve the top edge and the narrow side drawer.
 #include "pages.h"
 #include "anim.h"
@@ -9,6 +13,13 @@
 #include "glyphs.h"
 #include "cove_logic.h"
 #include "find_results_layout.h"
+#include "find_rank.h"
+#include "find_web.h"
+#include "launch_icon_art.h"
+#include "launch_ai_marks.h"
+#include "indexed_find_policy.h"
+#include "find_icons.h"
+#include "find_result_visual.h"
 #include "cove_themes.h"
 #include "report.h"
 #include "page_sheet.h"
@@ -29,7 +40,7 @@ void SnapLayout(M &, bool);
 static bool narrow(R r) { return Width(r) < 598; }
 static float cy(R r) { return (r.top + r.bottom) * .5f; }
 static void Rule(PageCtx &p, R r) { p.ui.C().Line({r.left, r.top}, {r.right, r.top}, p.shell.line, 1, false); }
-static bool Row(PageCtx &p, int id, R r, int icon, const S &name, const S &sub = L"", bool on = false, const R* hitR = nullptr) {
+static bool Row(PageCtx &p, int id, R r, int icon, const S &name, const S &sub = L"", bool on = false, const R* hitR = nullptr,ID2D1Bitmap* image=nullptr,bool imagePlate=false) {
     auto &c = p.ui.C();
     auto &t = p.shell;
     auto h = p.ui.Button(Ui::Id("cv.action", id), hitR ? *hitR : r);
@@ -37,7 +48,12 @@ static bool Row(PageCtx &p, int id, R r, int icon, const S &name, const S &sub =
     float hot = p.ui.Smooth(Ui::Id("cv.hot", id), h.hover ? 1.f : 0, 19);
     if (hot > 0.005f || on)
         c.Fill(r, 8, t.accent.Alpha((on ? .11f : 0) + .08f * hot));
-    c.Icon(icon, {r.left + 18, cy(r)}, 18, on ? t.accentHi : t.textDim.Mix(t.accentHi, hot), on);
+    if(image){
+        const auto imageRect=Rect(r.left+7,cy(r)-11,22,22);
+        if(imagePlate)c.Fill(imageRect,5,Color::Rgb(0xF2F2F2));
+        c.Target()->DrawBitmap(image,imagePlate?Inset(imageRect,2.f,2.f):imageRect,1,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
+    else w::MotionIcon(c,icon,{r.left+18,cy(r)},18,on?t.accentHi:t.textDim.Mix(t.accentHi,hot),on,id<800?w::IconCue(p.ui,icon,Ui::Id("cv.action",id),h.clicked):-1.f);
     float x = r.left + 36;
     const float boxH=Height(r);
     const bool two=!sub.empty()&&boxH>=35;
@@ -67,6 +83,113 @@ static int Parent(int page) {
         return page;
     }
 }
+namespace {
+struct PrimaryDrag {Model* owner=nullptr;int id=-1;primary_nav::Hold hold;};
+PrimaryDrag primaryDrag;
+void BeginPrimaryDrag(PageCtx& p,int id,const D2D1_RECT_F& box){
+    if(primaryDrag.owner!=&p.m){primaryDrag={};primaryDrag.owner=&p.m;}
+    const auto& in=p.ui.In();
+    const bool active=p.ui.IsActive(Ui::Id("cv.nav",id))&&Inside(box,in.pressPos);
+    const float distance=std::hypot(in.mouse.x-in.pressPos.x,in.mouse.y-in.pressPos.y);
+    if(!p.m.primaryReorder){
+        if(in.pressed&&active)primaryDrag.hold.Begin(id,p.ui.Now());
+        const auto hold=primaryDrag.hold.Advance(id,p.ui.Now(),in.down,active,distance);
+        if(hold==primary_nav::HoldResult::Enter){
+            p.m.primaryReorder=true;p.m.primaryReorderAt=p.ui.Now();
+            p.ui.Wake();
+        }else if(hold==primary_nav::HoldResult::Pending)p.ui.Wake(); // only during a finite held press
+        return;
+    }
+    primaryDrag.hold.Cancel();
+    if(primaryDrag.id<0&&in.down&&active&&distance>=primary_nav::kDragThreshold){
+        primaryDrag.id=id;p.ui.Wake();
+    }
+}
+bool PrimaryDragging(const Model& m){return primaryDrag.owner==&m&&primaryDrag.id>=0;}
+float PrimaryCue(PageCtx& p,int i){
+    auto& m=p.m;const bool reduced=m.InstantMotion()||p.ui.ReducedMotion()||m.HighContrast();
+    if(primary_nav::CueActive(m.primaryReorder,reduced,p.ui.Now(),m.primaryReorderAt))p.ui.Wake();
+    return primary_nav::CueOffset(m.primaryReorder,reduced,p.ui.Now(),m.primaryReorderAt,i);
+}
+void NavIcon(Canvas& c,int id,D2D1_POINT_2F at,float size,Color ink,const SYSTEMTIME& local,float phase=-1.f) {
+    const float cue=icon_motion::Pulse(phase);
+    const float u=size/24.f*(id==M::kPgHome?1.f+.10f*cue:1.f), w=1.8f*u;
+    auto pt=[&](float x,float y){return D2D1_POINT_2F{at.x+x*u,at.y+y*u};};
+    if(id==M::kPgHome){
+        // Read the existing clock while rendering. No new animation or timer.
+        c.Ring(at,9.5f*u,ink,w);
+        constexpr double tau=6.283185307179586;
+        const double minute=local.wMinute*tau/60.0;
+        const double hour=(local.wHour%12+local.wMinute/60.0)*tau/12.0;
+        c.Line(at,pt(static_cast<float>(std::sin(hour))*5.f,-static_cast<float>(std::cos(hour))*5.f),ink,w);
+        c.Line(at,pt(static_cast<float>(std::sin(minute))*7.f,-static_cast<float>(std::cos(minute))*7.f),ink,w);
+        c.Dot(at,1.05f*u,ink);
+        return;
+    }
+    if(id==M::kPgToday&&local.wDay>=1&&local.wDay<=31){
+        // Calendar face changes with the local date, never with seconds.
+        c.Stroke(Rect(at.x-9.5f*u,at.y-8.f*u,19.f*u,18.f*u),2.5f*u,ink,w);
+        for(float x:{-4.5f,4.5f})c.Line(pt(x,-10.f),pt(x,-6.f),ink,w);
+        c.Line(pt(-9.f,-3.f),pt(9.f,-3.f),ink,w);
+        static unsigned shown=0;
+        static std::wstring number;
+        if(shown!=local.wDay){shown=local.wDay;number=std::to_wstring(shown);}
+        const auto cell=Rect(at.x-8.f*u,at.y-2.4f*u,16.f*u,10.6f*u);
+        const float roll=icon_motion::DateRoll(phase);
+        if(roll>0.f&&roll<1.f){
+            // The same real date rolls out and back in, without changing the calendar.
+            const float travel=Height(cell);
+            auto a=cell,b=cell;
+            a.top-=travel*roll;a.bottom-=travel*roll;
+            b.top+=travel*(1.f-roll);b.bottom+=travel*(1.f-roll);
+            c.Target()->PushAxisAlignedClip(cell,D2D1_ANTIALIAS_MODE_ALIASED);
+            c.Text(number,a,Weight::Semi,10.f*u,ink,Align::Center);
+            c.Text(number,b,Weight::Semi,10.f*u,ink,Align::Center);
+            c.Target()->PopAxisAlignedClip();
+        }else c.Text(number,cell,Weight::Semi,10.f*u,ink,Align::Center);
+        return;
+    }
+    if(id==M::kPgControls){
+        // Controls: three tracks, opposing thumb movements. The hitbox stays fixed.
+        for(int i=0;i<3;++i){
+            const float y=-6.f+6.f*i, knob=(i%2?-2.f:2.f)+(i%2?3.f:-3.f)*cue;
+            c.Line(pt(-8.5f,y),pt(8.5f,y),ink,w*.75f);
+            c.Dot(pt(knob,y),2.25f*u,ink);
+        }
+        return;
+    }
+    if(id==M::kPgClassic){
+        // Dashboard: four little cards shuffle together, then settle into the grid.
+        for(int i=0;i<4;++i){
+            const float x=i%2?1.f:-9.f,y=i/2?1.f:-9.f;
+            const float dx=(i%2?-1.f:1.f)*cue,dy=(i/2?-1.f:1.f)*cue;
+            c.Stroke(Rect(at.x+(x+dx)*u,at.y+(y+dy)*u,8.f*u,8.f*u),1.3f*u,ink,w);
+        }
+        return;
+    }
+    w::MotionIcon(c,M::PageGlyph(id),at,size,ink,false,phase);
+}
+void PrimaryGrip(PageCtx& p,const D2D1_RECT_F& box){
+    if(!p.m.primaryReorder||Width(box)<30.f||Height(box)<28.f)return;
+    auto& c=p.ui.C();const auto ink=p.shell.accentHi;
+    for(int y=0;y<3;++y)for(int x=0;x<2;++x)c.Dot({box.right-9.f+x*3.f,box.top+5.f+y*3.f},.9f,ink);
+}
+void FinishPrimaryDrag(PageCtx& p,const std::array<D2D1_RECT_F,6>& boxes,int& dest){
+    if(!PrimaryDragging(p.m))return;
+    const auto& in=p.ui.In();int target=-1;
+    for(int i=0;i<6;++i)if(Inside(boxes[i],in.mouse)){target=i;break;}
+    if(target>=0){
+        const auto r=boxes[target];
+        p.ui.C().Stroke(r,10,p.shell.accentHi,1.8f);
+    }
+    if(in.down){p.ui.Wake();return;}
+    dest=-1; // releasing a drag must never open a page
+    const int from=p.m.SlotOf(primaryDrag.id);
+    primaryDrag.id=-1;
+    if(in.released&&target>=0){auto order=p.m.pages;if(primary_nav::Move(order,from,target))p.m.SetPages(order);}
+    p.ui.Wake();
+}
+}
 int Header(PageCtx &p, int page,const D2D1_RECT_F* railArea,float railMix) {
     auto &c = p.ui.C();
     auto &m = p.m;
@@ -74,16 +197,16 @@ int Header(PageCtx &p, int page,const D2D1_RECT_F* railArea,float railMix) {
     R r = p.area;
     bool slim = narrow(r);
     const bool compact=Height(r)<46.f;
+    SYSTEMTIME navTime{};GetLocalTime(&navTime);
     int dest = -1;
     float y = cy(r), x = r.left, right = r.right;
     if (m.contextualIsland) {
         bool sides = m.SideNavigation(Width(r)+28);
         const float mix=railArea?anim::SoftStep(railMix):(sides?1.f:0.f);
         // Six permanent destinations, three on each side of the command island.
-        static const int ids[] = {M::kPgHome, M::kPgToday, M::kPgShelf,
-                                  M::kPgControls, M::kPgClassic, M::kPgScenes};
+        const auto& ids=m.pages; std::array<D2D1_RECT_F,6> primaryBounds{};
         const float gearW = slim ? 30.f : 44.f;
-        const float centerW = slim ? 34.f : 126.f;
+        const float centerW = slim ? (m.launchTab?68.f:34.f) : 126.f;
         const float groupW = (Width(r) - gearW - centerW) / 2;
         const float step = groupW / 3;
         auto active = Parent(page);
@@ -106,11 +229,16 @@ int Header(PageCtx &p, int page,const D2D1_RECT_F* railArea,float railMix) {
             }
             float mid = (box.left + box.right) / 2;
             const float iconY=cy(box);
+            primaryBounds[i]=box;
             auto hit = p.ui.Button(Ui::Id("cv.nav", id), box);
+            BeginPrimaryDrag(p,id,box);
             bool on = active == id;
             p.ui.Mark(Ui::Role::Toggle, on);
-            p.ui.Name(M::PageName(id));
-            if (hit.clicked) dest = m.PrimaryTarget(id);
+            p.ui.Name(M::PageName(id),m.primaryReorder?L"Drag or Ctrl+arrow to reorder":L"Press and hold to reorder");
+            const bool activate=hit.clicked&&!PrimaryDragging(m)&&!m.primaryReorder;
+            if(activate)dest=m.PrimaryTarget(id);
+            const float phase=m.primaryReorder?-1.f:p.ui.IconPhase(Ui::Id("cv.nav",id),activate);
+            if(hit.clicked&&m.primaryReorder)p.ui.FocusOn(Ui::Id("cv.nav",id));
             if (on || hit.hover) c.Fill(box, 11, on ? t.accent.Alpha(.14f) : t.card);
             const bool labels = (mix>.01f||!compact)&&Width(box)>=60.f;
             auto ink = on ? t.accentHi : t.textDim;
@@ -118,14 +246,16 @@ int Header(PageCtx &p, int page,const D2D1_RECT_F* railArea,float railMix) {
             const bool inlineLabel=mix<=.01f&&compact&&textWidth+25.f<=Width(box)-4.f;
             if(inlineLabel){
                 const float startX=mid-(textWidth+23.f)/2;
-                c.Icon(M::PageGlyph(id),{startX+9.f,iconY},18.f,ink,on);
+                NavIcon(c,id,{startX+9.f+PrimaryCue(p,i),iconY},18.f,ink,navTime,phase);
                 c.Text(M::PageName(id),Rect(startX+23.f,iconY-10.f,textWidth+1.f,20.f),Weight::Medium,11.f,ink,Align::Center);
             }else{
-                c.Icon(M::PageGlyph(id), {mid, iconY - (labels ? 7.f : 0.f)}, compact?18.f:20.f, ink, on);
+                NavIcon(c,id,{mid+PrimaryCue(p,i),iconY-(labels?7.f:0.f)},compact?18.f:20.f,ink,navTime,phase);
                 if (labels) c.Text(M::PageName(id), Rect(box.left+2, iconY+5.f, Width(box)-4.f, 16), Weight::Medium, mix>.01f?10.5f:11.f, ink, Align::Center);
             }
+            PrimaryGrip(p,box);
             if (on) c.Fill(Rect(mid - 9, box.bottom - 3, 18, 2), 1.f, t.accent);
         }
+        if(railArea||!sides)FinishPrimaryDrag(p,primaryBounds,dest);
         const float normalMid=r.left+groupW+centerW/2;
         float mid=normalMid+((r.left+r.right)/2-normalMid)*mix;
         if(mix>.001f)c.Text(M::PageName(page),Rect(r.left+4,y-13,groupW-12,26),Weight::Semi,17,t.text.Alpha(mix));
@@ -133,16 +263,50 @@ int Header(PageCtx &p, int page,const D2D1_RECT_F* railArea,float railMix) {
             c.Line({railArea->left+SideRailInset,railArea->top+8},{railArea->left+SideRailInset,railArea->bottom-8},t.line.Alpha(mix),1,false);
             c.Line({railArea->right-SideRailInset,railArea->top+8},{railArea->right-SideRailInset,railArea->bottom-8},t.line.Alpha(mix),1,false);
         }
-        const float findW=std::min(centerW-2,slim?32.f:102.f);
-        const float findH=std::min(32.f,Height(r)-4.f);
-        auto command = Rect(mid-findW/2,y-findH/2,findW,findH);
-        auto hit = p.ui.Button(Ui::Id("cv.h", 2), command);
-        p.ui.Name(L"Find commands (Ctrl+K)");
-        c.Fill(command, 10, page == M::kPgFind ? t.accent.Alpha(.17f) : t.cardHi.Mix(t.track, hit.hover ? .7f : .25f));
-        c.Stroke(command, 10, page == M::kPgFind ? t.accent : t.hairTop, 1);
-        c.Icon(glyph::Search, {mid - (slim ? 0.f : 19.f), y}, 16, t.accentHi);
-        if (!slim) c.Text(L"Find", Rect(mid - 6, y - 12, 39, 24), Weight::Medium, 13, t.text);
-        if (hit.clicked) dest = M::kPgFind;
+        if(m.primaryReorder){
+            c.Text(slim?L"Drag":L"Drag tabs",Rect(mid-centerW/2,y-12,centerW,24),Weight::Medium,slim?10.5f:13.f,t.accentHi,Align::Center);
+            if(w::IconBtn(p.ui,t,Ui::Id("cv.h",1),{r.right-gearW/2,y},std::min(gearW-2,Height(r)-4.f),glyph::Check,compact?17.f:19.f)){
+                m.primaryReorder=false;p.ui.Wake();
+            }
+            p.ui.Name(L"Done reordering tabs");return -1;
+        }
+        const auto cg=primary_nav::Commands(slim,m.launchTab!=0,Height(r));
+        const float findMid=mid+cg.findOffset,linkMid=mid+cg.launchOffset;
+        const auto command=Rect(findMid-cg.findW/2,y-cg.findH/2,cg.findW,cg.findH);
+        const auto linkBox=Rect(linkMid-cg.launchW/2,y-cg.launchH/2,cg.launchW,cg.launchH);
+        // Two complementary shapes, one consistent outline icon language. Keep
+        // the brand accent tied to the active theme rather than hard-coded red.
+        auto surface=[&](const R& box,float radius,bool selected,bool hover){
+            c.Fill(box,radius,selected?t.accent.Alpha(.14f):t.cardHi.Mix(t.track,hover?.65f:.12f));
+            c.Stroke(box,radius,selected?t.accent:t.hairTop,1.f);
+        };
+        auto hit=p.ui.Button(Ui::Id("cv.h",2),command);
+        const bool finding=page==M::kPgFind;
+        p.ui.Mark(Ui::Role::Toggle,finding);
+        p.ui.Name(L"Search (Ctrl+K)");
+        surface(command,cg.findH/2.f,finding,hit.hover);
+        const auto findInk=finding?t.accentHi:t.text;
+        if(cg.findLabel){
+            constexpr float iconD=17.f,gap=5.f;
+            const float label=c.Measure(L"Search",Weight::Medium,11.5f);
+            const float start=findMid-(iconD+gap+label)/2.f;
+            w::MotionIcon(c,glyph::Search,{start+iconD/2,y},iconD,findInk,false,p.ui.IconPhase(Ui::Id("cv.h",2),hit.clicked));
+            c.Text(L"Search",Rect(start+iconD+gap,y-10,label+1.f,20),Weight::Medium,11.5f,findInk,Align::Center);
+        }else w::MotionIcon(c,glyph::Search,{findMid,y},std::min(17.f,cg.findH-3.f),findInk,false,p.ui.IconPhase(Ui::Id("cv.h",2),hit.clicked));
+        if(hit.clicked)dest=M::kPgFind;
+        if(m.launchTab){
+            auto linkHit=p.ui.Button(Ui::Id("cv.nav",M::kPgLinks),linkBox);
+            const bool launching=page==M::kPgLinks;
+            p.ui.Mark(Ui::Role::Toggle,launching);
+            p.ui.Name(L"Go: website shortcuts");
+            surface(linkBox,std::min(8.f,cg.launchH/3.f),launching,linkHit.hover);
+            const auto ink=launching?t.accentHi:t.text;
+            if(cg.launchLabel){
+                w::MotionIcon(c,glyph::OpenNew,{linkMid,y-6.f},16.f,ink,false,p.ui.IconPhase(Ui::Id("cv.nav",M::kPgLinks),linkHit.clicked));
+                c.Text(M::PageName(M::kPgLinks),Rect(linkBox.left+2.f,y+3.f,cg.launchW-4.f,13.f),Weight::Medium,9.5f,ink,Align::Center);
+            }else w::MotionIcon(c,glyph::OpenNew,{linkMid,y},std::min(18.f,cg.launchH-3.f),ink,false,p.ui.IconPhase(Ui::Id("cv.nav",M::kPgLinks),linkHit.clicked));
+            if(linkHit.clicked)dest=M::kPgLinks;
+        }
         if (w::IconBtn(p.ui, t, Ui::Id("cv.h", 1), {r.right - gearW/2, y}, std::min(gearW - 2,Height(r)-4.f), glyph::Settings, compact?17.f:19.f)) {
             if (m.settingsOpen) m.CloseSettings();
             else { m.field = M::kFieldNone; m.fieldEdit.clear(); m.OpenSettings(); }
@@ -176,6 +340,7 @@ int Header(PageCtx &p, int page,const D2D1_RECT_F* railArea,float railMix) {
     }
     if (icon(2, glyph::Search, L"Find or run a command"))
         dest = M::kPgFind;
+    if (m.launchTab && m.SlotOf(M::kPgLinks)<0 && icon(6,glyph::OpenNew,L"Go: website shortcuts"))dest=M::kPgLinks;
     if (m.SlotOf(M::kPgLaunch) < 0 && icon(4, glyph::Tools, L"Quick tools"))
         dest = M::kPgLaunch;
     if (m.SlotOf(M::kPgScenes) < 0 && icon(5, glyph::Sparkle, L"Scenes and profiles"))
@@ -210,7 +375,7 @@ int Header(PageCtx &p, int page,const D2D1_RECT_F* railArea,float railMix) {
         Color ink = i == active ? t.text : t.textDim.Mix(t.accentHi, f);
         bool iconOnly = step < 66 || c.Measure(M::PageName(id), Weight::Medium, compact?13.f:15.f) + 12 > step;
         if (iconOnly)
-            c.Icon(M::PageGlyph(id), {mid, y}, compact?18.f:21.f, i == active ? t.accentHi : ink, i == active);
+            NavIcon(c,id,{mid,y},compact?18.f:21.f,i==active?t.accentHi:ink,navTime,p.ui.IconPhase(Ui::Id("cv.nav",id),h.clicked));
         else
             c.Text(M::PageName(id), Rect(mid - step / 2, y - 14, step, 28), i == active ? Weight::Medium : Weight::Regular, compact?13.f:15.f,
                    ink, Align::Center);
@@ -230,19 +395,24 @@ int Header(PageCtx &p, int page,const D2D1_RECT_F* railArea,float railMix) {
 int SideRail(PageCtx& p, int page) {
     if (!p.m.SideNavigation(Width(p.area)+36)) return -1;
     auto& c=p.ui.C(); auto& t=p.shell; auto r=p.area;
-    static const int ids[]={M::kPgHome,M::kPgToday,M::kPgShelf,M::kPgControls,M::kPgClassic,M::kPgScenes};
+    const auto& ids=p.m.pages; std::array<D2D1_RECT_F,6> primaryBounds{};
     int active=Parent(page),dest=-1;
+    SYSTEMTIME navTime{};GetLocalTime(&navTime);
     if(page==M::kPgTools) active=p.m.toolTab==M::kTabTodo?M::kPgToday:M::kPgHome;
     if(page==M::kPgLaunch) active=M::kPgControls;
     const float step=60.f, top=r.top+5; // fixed target positions across every drawer tab
     for(int i=0;i<6;++i){
         float x=i<3?r.left:r.right-SideRailInset+4;
         auto box=Rect(x,top+(i%3)*step,SideRailInset-4,step-5);
+        primaryBounds[i]=box;
         auto h=p.ui.Button(Ui::Id("cv.nav",ids[i]),box);
-        bool on=active==ids[i];p.ui.Mark(Ui::Role::Toggle,on);p.ui.Name(M::PageName(ids[i]));
-        if(h.clicked)dest=p.m.PrimaryTarget(ids[i]);if(on||h.hover)c.Fill(box,11,on?t.accent.Alpha(.14f):t.card);
+        BeginPrimaryDrag(p,ids[i],box);
+        bool on=active==ids[i];p.ui.Mark(Ui::Role::Toggle,on);p.ui.Name(M::PageName(ids[i]),p.m.primaryReorder?L"Drag or Ctrl+arrow to reorder":L"Press and hold to reorder");
+        if(h.clicked&&!PrimaryDragging(p.m)&&!p.m.primaryReorder)dest=p.m.PrimaryTarget(ids[i]);if(h.clicked&&p.m.primaryReorder)p.ui.FocusOn(Ui::Id("cv.nav",ids[i]));if(on||h.hover)c.Fill(box,11,on?t.accent.Alpha(.14f):t.card);
         float mid=(box.left+box.right)/2;
-        c.Icon(M::PageGlyph(ids[i]),{mid,(box.top+box.bottom)/2-7},20,on?t.accentHi:t.textDim,on);
+        const float phase=p.m.primaryReorder?-1.f:p.ui.IconPhase(Ui::Id("cv.nav",ids[i]),h.clicked&&!PrimaryDragging(p.m));
+        NavIcon(c,ids[i],{mid+PrimaryCue(p,i),(box.top+box.bottom)/2-7},20,on?t.accentHi:t.textDim,navTime,phase);
+        PrimaryGrip(p,box);
         float labelSize=10.5f;
         const float room=Width(box)-8;
         if(c.Measure(M::PageName(ids[i]),Weight::Medium,labelSize)>room)labelSize=9.5f;
@@ -252,6 +422,7 @@ int SideRail(PageCtx& p, int page) {
 
         }
     }
+    FinishPrimaryDrag(p,primaryBounds,dest);
     c.Line({r.left+SideRailInset,r.top+8},{r.left+SideRailInset,r.bottom-8},t.line,1,false);
     c.Line({r.right-SideRailInset,r.top+8},{r.right-SideRailInset,r.bottom-8},t.line,1,false);
     return dest;
@@ -329,9 +500,82 @@ static void Agenda(PageCtx &p, R r) {
     sheet::Fades(p.ui,t,"cv.agenda.scroll",view,off,content);
     if(toggle>=0){m.todos[toggle].done=true;m.SaveTodos();p.ui.Wake();}
 }
+static void OpenNotes(PageCtx& p,bool compose) {
+    auto& m=p.m;
+    m.nowNotes=true;m.nowRemoveNote=0;
+    m.field=M::kFieldNone;m.fieldEdit.clear();
+    if(compose){m.shelfField=M::kShelfNote;m.shelfNoteFor=0;m.shelfEdit.clear();}
+    p.ui.Wake();
+}
+static void NowNotes(PageCtx& p) {
+    auto& m=p.m;auto& ui=p.ui;auto& c=ui.C();const auto& t=p.shell;const auto r=p.area;
+    const auto finish=[&]{if(m.shelfField==M::kShelfNote)m.CommitShelfNote();m.nowNotes=false;m.nowRemoveNote=0;ui.Wake();};
+    const bool compactNotes=Width(r)<310.f;
+    const float backW=compactNotes?48.f:62.f,newW=compactNotes?58.f:96.f;
+    if(Chip(p,480,Rect(r.left,r.top,backW,27),L"Back")){finish();return;}
+    c.Text(compactNotes?L"Notes":m.shelf.Keep()?L"Quick notes":L"Session notes",Rect(r.left+backW+8.f,r.top,(std::max)(0.f,Width(r)-backW-newW-16.f),28),Weight::Semi,compactNotes?15.f:19.f,t.text);
+    if(Chip(p,481,Rect(r.right-newW,r.top,newW,27),compactNotes?L"New":L"New note")){
+        if(m.shelfField==M::kShelfNote)m.CommitShelfNote();
+        OpenNotes(p,true);
+    }
+    const bool typing=m.shelfField==M::kShelfNote;
+    if(typing){
+        auto entry=Rect(r.left,r.bottom-40,Width(r)-79,34);
+        const auto id=Ui::Id("cv.notes.text");ui.Button(id,entry);ui.MarkText(id);ui.Name(L"Quick note");
+        c.Fill(entry,8,t.cardHi);c.Stroke(entry,8,t.accent.Alpha(.65f),1);
+        cove::text_entry::Draw(ui,t,id,Inset(entry,10.f,0.f),m.shelfEdit,m.EditFor(M::kTextShelfEdit),!m.textFocusSuspended,L"Write a quick note",Weight::Regular,12.5f);
+        if(sheet::Act(ui,t,Ui::Id("cv.notes.save"),Rect(entry.right+7,entry.top,72,34),L"Save",true,false,!m.shelfEdit.empty())){m.CommitShelfNote();ui.Wake();}
+    }
+    std::vector<const sys::ShelfItem*> rows;
+    const auto& items=m.shelf.Items();
+    for(const auto& it:items)if(it.QuickNote())rows.push_back(&it);
+    const size_t firstLegacy=rows.size();
+    // Legacy AddText did not distinguish a typed quick note from manually saved text.
+    // Keep those entries in their original Shelf collection, and expose them here read-only.
+    for(const auto& it:items)if(it.EarlierSavedText())rows.push_back(&it);
+    const auto view=R{r.left,r.top+37,r.right,r.bottom-(typing?48.f:2.f)};
+    if(Height(view)<28.f||Width(view)<160.f)return;
+    if(rows.empty()){c.Text(m.shelf.Keep()?L"No saved notes yet":L"Notes are kept for this session",Rect(view.left+8,view.top+8,Width(view)-16,27),Weight::Regular,13,t.textDim);return;}
+    const float rowH=compactNotes?71.f:45.f;constexpr float legacyH=25.f;
+    const bool legacy=firstLegacy<rows.size();
+    const float content=static_cast<float>(rows.size())*rowH+(legacy?legacyH:0);
+    static float scroll=0;static int visit=-1;
+    if(visit!=m.pageVisit){visit=m.pageVisit;scroll=0;ui.Snap(Ui::Id("cv.notes.scroll"),0);}
+    const float off=sheet::Scroll(ui,"cv.notes.scroll",scroll,view,content);
+    const bool blocked=ui.Blocked();c.PushClip(view);float y=view.top-off;
+    uint64_t erase=0;
+    for(size_t i=0;i<rows.size();++i){
+        if(legacy&&i==firstLegacy){c.Text(L"Earlier saved text (also in Shelf)",Rect(view.left+5,y,Width(view)-19,legacyH),Weight::Medium,11,t.textDim);y+=legacyH;}
+        const auto& it=*rows[i];const auto row=Rect(view.left+2,y,Width(view)-17,rowH-4);y+=rowH;
+        if(row.bottom<=view.top||row.top>=view.bottom)continue;
+        ui.Block(blocked||row.top<view.top||row.bottom>view.bottom);
+        c.Fill(row,8,t.card);
+        // Measure actual text with Act's font/inset, so "Confirm" never ellipsizes.
+        const float copyW=cove::layout::ActionWidth(c.Measure(L"Copy",Weight::Medium,12),55.f);
+        const float removeW=cove::layout::ActionWidth((std::max)(
+            c.Measure(L"Confirm",Weight::Medium,12),c.Measure(L"Remove",Weight::Medium,12)),64.f);
+        const float buttons=it.QuickNote()?copyW+removeW+9.f:copyW+3.f;
+        c.Text(it.text,Rect(row.left+10,row.top+3,Width(row)-(compactNotes?17.f:buttons+17.f),compactNotes?33.f:Height(row)-6.f),Weight::Regular,12.5f,t.text,Align::Left,&it.text);
+        const auto key=static_cast<int>(it.id);
+        const float actionY=compactNotes?row.bottom-30.f:row.top+7.f;
+        if(sheet::Act(ui,t,Ui::Id("cv.notes.copy",key),Rect(row.right-buttons,actionY,copyW,27),L"Copy",false,false,true))m.shelf.Copy(it.id,sys::Shelf::kCopy,{});
+        ui.Name(L"Copy note",it.text);
+        if(it.QuickNote()){
+            const bool confirm=m.nowRemoveNote==it.id;
+            if(sheet::Act(ui,t,Ui::Id("cv.notes.remove",key),Rect(row.right-3.f-removeW,actionY,removeW,27),confirm?L"Confirm":L"Remove",false,false,true)){
+                if(confirm)erase=it.id;else m.nowRemoveNote=it.id;
+                ui.Wake();
+            }
+            ui.Name(confirm?L"Confirm removal of this note":L"Remove note");
+        }
+    }
+    ui.Block(blocked);c.PopClip();sheet::Fades(ui,t,"cv.notes.scroll",view,off,content);
+    if(erase){m.shelf.Remove(erase);m.nowRemoveNote=0;ui.Wake();}
+}
 static void Now(PageCtx &p) {
     auto &m = p.m;
     R r = p.area;
+    if(m.nowNotes){NowNotes(p);return;}
     const bool editing=m.nowShortcutEdit;
     bool stackShortcuts=narrow(r)&&(editing||Height(r)>300.f);
     bool tall=narrow(r)&&(editing||Height(r)>410.f);
@@ -357,7 +601,13 @@ static void Now(PageCtx &p) {
     }
     // The footer is a stable region; active states replace a shortcut rather
     // than growing a new row. Edit mode never starts or stops a tool.
-    c.Text(editing?L"Quick actions · choose up to four":L"Quick actions", Rect(r.left + 5, y + 1, Width(r) - 137, 27), Weight::Medium, 13, p.shell.textDim);
+    const float widgetsW=!editing&&m.contextualIsland?(Width(r)<346.f?66.f:94.f):0.f;
+    const float notesW=!editing&&Width(r)>=180.f?(Width(r)<346.f?58.f:76.f):0.f;
+    const float widgetsX=r.right-38.f-widgetsW,notesX=widgetsX-(widgetsW>0.f?6.f:0.f)-notesW;
+    const float titleW=editing?(std::max)(0.f,Width(r)-137.f):(std::max)(0.f,notesX-r.left-11.f);
+    if(editing||titleW>=48.f){
+    c.Text(editing?L"Quick actions · choose up to four":(titleW>=85.f?L"Quick actions":L"Actions"), Rect(r.left + 5, y + 1, titleW, 27), Weight::Medium, 13, p.shell.textDim);
+    }
     if (w::IconBtn(p.ui, p.shell, Ui::Id("cv.chip",410), {r.right-18,y+14},28,editing?glyph::Check:glyph::Edit,16)) {
         if (editing && (m.field==M::kFieldQuickTimer || m.field==M::kFieldQuickFocus)) {
             m.CommitField();
@@ -365,7 +615,8 @@ static void Now(PageCtx &p) {
         if(!editing||(m.field!=M::kFieldQuickTimer&&m.field!=M::kFieldQuickFocus)){m.nowShortcutEdit=!editing;p.ui.Wake();}
     }
     p.ui.Name(editing ? L"Finish editing shortcuts" : L"Customize quick actions");
-    if(!editing&&m.contextualIsland&&Chip(p,412,Rect(r.right-132,y+2,94,25),L"Widgets")){m.coveMessage=L"float";p.wantPage=M::kPgFind;}
+    if(notesW>0.f&&Chip(p,413,Rect(notesX,y+2,notesW,25),L"Notes")){OpenNotes(p,false);return;}
+    if(widgetsW>0.f&&Chip(p,412,Rect(widgetsX,y+2,widgetsW,25),L"Widgets")){m.coveMessage=L"float";p.wantPage=M::kPgFind;}
     static const wchar_t* const names[] = {L"Timer", L"Stopwatch", L"Focus", L"Capture", L"Snip", L"Clipboard", L"New task", L"Quick note"};
     static const int icons[] = {glyph::Timer, glyph::Watch, glyph::Eco, glyph::Camera, glyph::Snip, glyph::Shelf, glyph::Add, glyph::Edit};
     std::vector<int> visible;
@@ -397,27 +648,56 @@ static void Now(PageCtx &p) {
                 int max = i == 0 ? 1440 : 180;
                 float bY = box.bottom - 27;
                 int kind=i==0?M::kFieldQuickTimer:M::kFieldQuickFocus;
-                if (Chip(p, 460 + i, Rect(box.left + 5, bY, 26, 21), L"−")) {
-                    if(m.field==kind)m.CommitField();
-                    if(m.field!=kind)m.SetPref(mins,pref,std::max(1,mins-5));
-                }
-                MinutesField(p,Rect(box.left+32,bY,Width(box)-64,21),i==0?M::kFieldQuickTimer:M::kFieldQuickFocus,mins,max);
-                if (Chip(p, 470 + i, Rect(box.right - 31, bY, 26, 21), L"+")) {
-                    if(m.field==kind)m.CommitField();
-                    if(m.field!=kind)m.SetPref(mins,pref,std::min(max,mins+5));
-                }
+                const auto step = [&](int id, R rect, bool increase) {
+                    // An in-progress valid value is the step's origin, not its
+                    // previous saved preference. Invalid input remains editable.
+                    const int seconds = m.field == kind ? duration::Parse(m.fieldEdit) : mins * 60;
+                    const bool valid = seconds > 0 && seconds % 60 == 0 && seconds / 60 <= max;
+                    const int origin = seconds / 60;
+                    const int next = duration::StepMinutes(origin, max, increase);
+                    const bool enabled = valid && next != origin;
+                    const wchar_t* label = increase ? L"+" : L"-";
+                    if (!enabled) {
+                        // Preserve the existing chip silhouette, but register no
+                        // hit or keyboard target and show a subdued disabled ink.
+                        const float radius = w::ControlRadius(Height(rect));
+                        c.Fill(rect, radius, p.shell.cardHi);
+                        c.Stroke(rect, radius, p.shell.hairTop, 1);
+                        c.Text(label, Inset(rect,w::ControlInset(Width(rect)),0),
+                               Weight::Medium, 11.5f, p.shell.textLow, Align::Center);
+                        return;
+                    }
+                    const bool clicked = Chip(p, id, rect, label);
+                    p.ui.Name(increase ? L"Increase minutes" : L"Decrease minutes");
+                    if (clicked) {
+                        if (m.field == kind) m.CommitField();
+                        if (m.field != kind) m.SetPref(mins, pref, next);
+                    }
+                };
+                step(460 + i, Rect(box.left + 5, bY, 26, 21), false);
+                MinutesField(p,Rect(box.left+32,bY,Width(box)-64,21),kind,mins,max);
+                step(470 + i, Rect(box.right - 31, bY, 26, 21), true);
             }
+            continue;
+        }
+        if(i==4){
+            const float gap=3.f, half=(Height(box)-gap-4.f)/2.f;
+            const auto area=Rect(box.left+3,box.top+2,Width(box)-6,half);
+            const auto screen=Rect(box.left+3,area.bottom+gap,Width(box)-6,half);
+            if(sheet::Act(p.ui,p.shell,Ui::Id("cv.snip.area"),area,L"Area snip",false,false,true))m.capAsk=M::kCapShot;
+            p.ui.Name(L"Capture a selected area");
+            if(sheet::Act(p.ui,p.shell,Ui::Id("cv.snip.screen"),screen,L"Full screen",false,false,true))m.capAsk=M::kCapScreen;
+            p.ui.Name(L"Capture an entire screen");
             continue;
         }
         if (i >= 4) {
             if(Row(p,400+i,box,icons[i],names[i])){
-                if(i==4){p.wantClose=true;sys::OpenSnip();}
-                else if(i==5)p.wantPage=M::kPgShelf;
+                if(i==5)p.wantPage=M::kPgShelf;
                 else if(i==6){
                     if(agendaAvailable){if(m.field!=M::kFieldTodo){m.field=M::kFieldTodo;m.fieldEdit.clear();}p.ui.Wake();}
                     else {p.wantPage=M::kPgToday;p.wantCompose=PageCtx::NewTask;} // tiny transition frame only
                 }
-                else {p.wantPage=M::kPgShelf;p.wantCompose=PageCtx::NewNote;}
+                else {OpenNotes(p,true);return;}
             }
             continue;
         }
@@ -576,10 +856,8 @@ static void Today(PageCtx &p) {
         range = !range;
     if (Chip(p, 54, Rect(a.left + switchW + 7, a.bottom - 34, detailW, 30), detailW < 111 ? L"Details" : L"Calendar details"))
         m.OpenCal();
-    if (m.wx.valid)
-        weather_credit::Link(p.ui, Ui::Id("cv.today.weather.credit"), Rect(a.right-detailW, a.bottom-17, detailW, 13), t.accentHi, true, 10.f, Align::Center);
-    if (Chip(p, 55, Rect(a.right - detailW, a.bottom - 34, detailW, m.wx.valid ? 17.f : 30.f),
-             m.wx.valid ? fmt::Temp(m.wx.tempC, m.fahr != 0) + L"  Forecast" : L"Weather")) {
+    // Show the reading and its source together in the forecast detail.
+    if (Chip(p,55,Rect(a.right-detailW,a.bottom-34,detailW,30),m.wx.valid?L"Forecast":L"Weather")) {
         if (m.wx.valid)
             Forecast(m);
         else {
@@ -666,6 +944,7 @@ enum Cmd {
     PinClock,
     PinWatch,
     KeyboardLanguage,
+    ColorPicker,
     Tab = 100
 };
 const Action devices[] = {{glyph::Wifi, L"Wi-Fi", L"Nearby networks", Wifi},
@@ -677,7 +956,7 @@ const Action devices[] = {{glyph::Wifi, L"Wi-Fi", L"Nearby networks", Wifi},
                           {glyph::Dnd, L"Do not disturb", L"Cove alerts", Quiet},
                           {glyph::Coffee, L"Keep awake", L"Prevent sleep", Awake}};
 const Action apps[] = {{glyph::Timer, L"Timer", L"Custom duration", Tab},
-                       {glyph::Coffee, L"Focus", L"Work and rest", Tab + 2},
+                       {glyph::Eco, L"Focus", L"Work and rest", Tab + 2},
                        {glyph::Bell, L"Alarms", L"Schedule a reminder", Tab + 3},
                        {glyph::Camera, L"Capture", L"Screenshots and video", M::kPgCapture},
                        {glyph::Watch, L"Stopwatch", L"Record laps", Tab + 1},
@@ -686,15 +965,16 @@ const Action apps[] = {{glyph::Timer, L"Timer", L"Custom duration", Tab},
                        {glyph::Dashboard, L"Widgets", L"Personal workspace", M::kPgWidgets},
                        {glyph::Server, L"Servers", L"Availability checks", Tab + 5},
                        {glyph::Music, L"Media", L"Player and lyrics", M::kPgMedia}};
-const Action extras[] = {{glyph::Dashboard, L"Dashboard", L"Live system status and session controls", M::kPgClassic},
-                         {glyph::Overview, L"Now", L"Home", M::kPgHome},
+const Action extras[] = {{glyph::OpenNew,L"Go",L"Open links and website shortcuts",M::kPgLinks},
+                         {glyph::Dashboard, L"Dashboard", L"Live system status and session controls", M::kPgClassic},
+                         {glyph::Schedule, L"Now", L"Home", M::kPgHome},
                          {glyph::Calendar, L"Today", L"Calendar and tasks", M::kPgToday},
                          {glyph::Shelf, L"Shelf", L"Clipboard history, files, notes", M::kPgShelf},
                          {glyph::Tune, L"Controls", L"Devices", M::kPgControls},
                          {glyph::Power, L"System actions", L"Power and extra controls", M::kPgLaunch},
                          {glyph::Sparkle, L"Scenes", L"Profiles and automations", M::kPgScenes},
                          {glyph::Calendar, L"Calendar details", L"Accounts and events", Calendar},
-                         {glyph::Settings, L"Settings", L"Look and behavior", Settings},
+                         {glyph::Settings, L"Cove Settings", L"Look and behavior", Settings},
                          {glyph::Layout, L"Edit tabs", L"Custom layout navigation", Nav},
                          {glyph::VolumeOff, L"Sound", L"Toggle speaker mute", Audio},
                          {glyph::Workspaces, L"Remember windows", L"Save current window positions", Layout},
@@ -707,13 +987,14 @@ const Action extras[] = {{glyph::Dashboard, L"Dashboard", L"Live system status a
                          {glyph::Tune, L"Studio", L"Start scene", Scene3},
                          {glyph::Music, L"Float music", L"Pin or unpin a player", PinMedia},
                          {glyph::Timer, L"Float timer", L"Pin or unpin a countdown", PinTimer},
-                         {glyph::Coffee, L"Float focus", L"Pin or unpin a focus session", PinFocus},
+                         {glyph::Eco, L"Float focus", L"Pin or unpin a focus session", PinFocus},
                          {glyph::System, L"Float performance", L"Pin or unpin CPU and memory", PinPerf},
                          {glyph::Schedule, L"Float clock", L"Pin or unpin time", PinClock},
                          {glyph::Watch,L"Float stopwatch",L"Pin or unpin elapsed time",PinWatch},
                          {glyph::Stop, L"End scene", L"Restore previous values", EndScene},
                          {glyph::ClearDay, L"Forecast", L"Weather", Weather},
-                         {glyph::Keys, L"Keyboard language", L"Open Windows input language settings", KeyboardLanguage}};
+                         {glyph::Keys, L"Keyboard language", L"Open Windows input language settings", KeyboardLanguage},
+                         {glyph::Edit,L"Color picker",L"Pick a color from the screen",ColorPicker}};
 static void Run(M &m, int cmd) {
     if(cmd>=FirstPalette){
         ApplyPalette(m,cmd-FirstPalette);m.fieldEdit=L"themes";m.coveResult=cmd-FirstPalette;m.coveMessage.clear();return;
@@ -758,6 +1039,9 @@ static void Run(M &m, int cmd) {
         break;
     case Quiet:
         m.SetQuiet(!m.quiet);
+        break;
+    case ColorPicker:
+        m.pickPending=true;
         break;
     case Awake:
         m.SetAwake(!m.awake);
@@ -850,12 +1134,56 @@ static void Grid(PageCtx &p, bool controls) {
         R box = Rect(r.left + i % cols * step, r.top + i / cols * h, step - 6, h - 5);
         bool active = (a.cmd == Quiet && m.quiet) || (a.cmd == Mic && m.micMuted) || (a.cmd == Awake && m.awake);
         c.Fill(box, 9, active ? p.shell.accent.Alpha(.14f) : p.shell.card);
-        if (Row(p, 100 + indices[i], box, a.icon, a.name, active ? (a.cmd == Mic ? L"Muted" : L"On") : a.detail, active))
-            Run(m, a.cmd);
+        if(controls && a.cmd==M::kPgSystem && Width(box)>=92.f && Height(box)>=40.f){
+            using namespace cove::trends;
+            const auto hit=p.ui.Button(Ui::Id("cv.performance"),box);
+            p.ui.Name(L"Performance details",L"CPU, memory and GPU");
+            if(hit.hover)c.Fill(box,9,p.shell.track);
+            if(hit.clicked)p.wantPage=M::kPgSystem;
+            if(p.ui.RClick(box))p.wantPage=M::kPgSystem;
+            const int third=Third(m.performanceThird);
+            if(third==Gpu)p.performanceGpuVisible=true;
+            const float room=Width(box)-12.f, lane=room/3.f, top=box.top+4;
+            const auto& d=third==Disk?m.DashboardDrive():M::DriveReading{};
+            const float value[]={m.cpuHist.Last(),m.ramHist.Last(),static_cast<float>(m.stats.gpu),d.valid?1.f-static_cast<float>(static_cast<double>(d.available)/d.total):-1.f,m.downHist.Last()};
+            const bool valid[]={m.cpuHist.Version()!=0,m.ramHist.Version()!=0,m.PerformanceGpuValid(),d.valid,m.downHist.Version()!=0};
+            const wchar_t* const labels[]={L"CPU",L"RAM",L"GPU",L"Disk",L"Net"};
+            const int ids[]={Cpu,Ram,third};
+            if(Height(box)>=62.f)c.Text(L"Performance",Rect(box.left+6,top,room,18),Weight::Medium,11.5f,p.shell.text);
+            const float y=Height(box)>=62.f?top+19:top;
+            for(int j=0;j<3;++j){
+                int k=ids[j];float x=box.left+6+j*lane;
+                c.Text(labels[k],Rect(x,y,lane-3,15),Weight::Medium,10,p.shell.textDim,Align::Center);
+                const std::wstring shown=valid[k]?(k==Network?fmt::Rate(value[k]):w::Pct(value[k])):L"--";
+                c.Text(shown,Rect(x,y+14,lane-3,17),Weight::Semi,11,p.shell.text,Align::Center);
+                if(Height(box)>52.f&&valid[k]){
+                    float f=k==Network?value[k]/(std::max)(m.downHist.Max(),65536.f):value[k];
+                    const float by=box.bottom-6;
+                    c.Line({x+2,by},{x+lane-5,by},p.shell.track,2);
+                    if(f>.005f)c.Line({x+2,by},{x+2+(lane-7)*std::clamp(f,0.f,1.f),by},p.shell.accentHi,2);
+                }
+            }
+        }else{
+            // Visible copy adds state, not definitions of familiar controls.
+            // Search metadata still retains the descriptive terms for discovery.
+            std::wstring detail;
+            if(controls){
+                if(a.cmd==Wifi)detail=!m.radios.HasWifi()?L"Unavailable":!m.radios.WifiOn()?L"Off":m.net.ssid.empty()?L"On":m.net.ssid;
+                else if(a.cmd==Bluetooth)detail=!m.radios.HasBt()?L"Unavailable":m.radios.BtOn()?L"On":L"Off";
+                else if(a.cmd==M::kPgNetwork)detail=m.net.online?L"Connected":L"Offline";
+                else if(a.cmd==Mic)detail=m.micMuted?L"Muted":L"On";
+                else if(a.cmd==Quiet||a.cmd==Awake)detail=active?L"On":L"Off";
+            }else detail=active?L"On":L"";
+            if(Row(p,100+indices[i],box,a.icon,a.name,detail,active)){
+                if(controls&&a.cmd==M::kPgSystem)p.wantPage=M::kPgSystem;
+                else Run(m,a.cmd);
+            }
+        }
     }
     if (controls) {
         auto foot = Rect(r.right-std::min(Width(r),178.f), r.bottom - 35, std::min(Width(r),178.f), 32);
         if (Row(p, 390, foot, glyph::Power, L"System actions", L"")) m.covePage = M::kPgLaunch;
+
         return;
     }
     Rule(p, {r.left, r.bottom - footer, r.right, r.bottom - footer});
@@ -872,6 +1200,34 @@ static void Grid(PageCtx &p, bool controls) {
     }
 }
 
+static std::vector<Action> LandingActions(){
+    return {apps[0],apps[1],apps[4],{glyph::Bell,L"Alarm",L"Schedule a reminder",Tab+3},
+        {find_visual::CoveSetting().icon,L"Settings",L"Cove settings",Settings}};
+}
+static std::vector<int> LandingIds(const M& m){
+    std::vector<int> ids;
+    for(const auto& a:LandingActions())ids.push_back(a.cmd);
+    for(const auto& recent:m.coveFindHistory.Entries())ids.push_back(recent.id);
+    ids.push_back(find_history::kBrowse);ids.push_back(find_history::kThemes);
+    if(!m.coveFindHistory.Entries().empty())ids.push_back(find_history::kClear);
+    return ids;
+}
+static void ReplayFind(M& m,const S& query){
+    m.fieldEdit=query;m.field=M::kFieldCommand;m.findEdit={};
+    m.indexedFind.Invalidate();m.coveFindLaunch.reset();
+    m.coveFindSelection=-1;m.coveFindIds.clear();m.coveResult=0;m.coveFindScroll=0;
+    m.coveFindUnavailable=false;m.coveMessage.clear();m.coveFindReplayPending=true;
+}
+static int ActionRank(const ranking::Query& q,const Action& a){
+    if(a.cmd==Settings){
+        if(q.query.folded==L"s"||q.query.folded==L"settings")return ranking::Exact;
+    }
+    const std::wstring_view alias=a.cmd==Wifi?L"wifi":a.cmd==Scene1?L"meeting mode":L"";
+    const int primary=q.Match(a.name,a.detail,alias);
+    if(a.cmd>=FirstPalette&&q.query.folded.starts_with(L"theme "))
+        return (std::min)(primary,ranking::Query(q.query.folded.substr(6)).Match(a.name,a.detail));
+    return primary;
+}
 static std::vector<Action> Matches(const S &raw, const M& m) {
     auto allowed=[&](int cmd){
         return (cmd!=M::kPgCapture || m.CaptureEnabled()) &&
@@ -880,49 +1236,90 @@ static std::vector<Action> Matches(const S &raw, const M& m) {
                (cmd!=Pause || m.timerOn) && (cmd!=EndScene || SceneActive());
     };
     std::vector<Action> found;
-    auto q = Lower(Clean(raw));
-    const bool browse = q == L"all commands";
-    if (browse) q.clear();
-    if (q.empty() && !browse) {
-        // Useful defaults rather than a sixty-entry alphabetical dump.
-        for(int i:{0,1,4,2,3,9})if(allowed(apps[i].cmd))found.push_back(apps[i]);
-        return found;
+    if(indexed::ExplicitFile(raw)||indexed::LocalPath(indexed::QueryView(raw)))return found;
+    const ranking::Query q(Clean(raw));
+    const bool browse=q.query.folded==L"all commands";
+    if(q.query.folded.empty()){
+        return LandingActions();
     }
-    if (q == L"wifi") q = L"wi-fi";
-    if (q == L"meeting mode") q = L"meeting";
-    auto find = [&](const auto &list) {
-        for (auto a : list) {
-            if (!allowed(a.cmd)) continue;
-            if (Lower(S(a.name) + L" " + a.detail).find(q) != S::npos &&
-                std::none_of(found.begin(), found.end(), [&](const auto& hit) { return hit.cmd == a.cmd; }))
-                found.push_back(a);
-        }
+    auto add=[&](const Action& a){
+        if(allowed(a.cmd)&&(browse||ActionRank(q,a)<ranking::Missing)&&
+            std::none_of(found.begin(),found.end(),[&](const auto& hit){return hit.cmd==a.cmd;}))found.push_back(a);
     };
-    const bool show = PaletteQuery(q);
-    for (int i = 0; i < PaletteCount; i++) {
-        auto &v = palettes[i];
-        if (show || (!q.empty() && Lower(S(L"Theme ") + v.name + L" " + v.detail).find(q) != S::npos))
-            found.push_back({glyph::Sparkle, v.name, v.detail, FirstPalette + i});
+    for(int i=0;i<PaletteCount;++i){
+        const auto& v=palettes[i];
+        Action a{glyph::Sparkle,v.name,v.detail,FirstPalette+i};
+        if(PaletteQuery(q.query.folded))found.push_back(a);else if(!browse)add(a);
     }
-    if (show)
-        return found;
-    find(apps);
-    find(devices);
-    find(extras);
+    if(PaletteQuery(q.query.folded))return found;
+    for(const auto& a:apps)add(a);
+    for(const auto& a:devices)add(a);
+    for(const auto& a:extras)add(a);
     return found;
 }
-static std::vector<int> FindCommandIds(const std::vector<Action>& list){
-    std::vector<int> ids;ids.reserve(list.size());
-    for(const auto& action:list)ids.push_back(action.cmd);
-    return ids;
+static Request FindParse(const S& raw){
+    if(indexed::ExplicitFile(raw))return {Kind::Unrecognized,0,{}};
+    return Parse(raw);
+}
+static bool FindIndexQuery(const S& raw,const Request& request){
+    if(request.kind!=Kind::Unrecognized||!indexed::Eligible(indexed::QueryView(raw)))return false;
+    const auto q=Lower(Clean(raw));
+    return !PaletteQuery(q)&&q!=L"all commands";
+}
+static std::vector<ranking::Row> RankedFindRows(const S& raw,const std::vector<Action>& list,const std::shared_ptr<const indexed::Result>& files,const M& m){
+    using namespace ranking;
+    const Query q(indexed::QueryView(raw));
+    std::vector<ranking::Row> rows;rows.reserve(list.size()+(files?files->hits.size():0));
+    for(size_t i=0;i<list.size();++i){
+        const auto& a=list[i];
+        rows.push_back({{ActionRank(q,a),a.cmd>=FirstPalette?Category::Theme:Category::Action,
+            indexed::Fold(a.name),a.cmd},i,false});
+    }
+    if(files)for(size_t i=0;i<files->hits.size();++i){
+        const auto& h=files->hits[i];
+        const int id=indexed::kFirstId+(h.row<0?static_cast<int>(i):h.row);
+        const auto category=h.target==indexed::Target::Setting?Category::Setting:h.application?Category::App:Category::File;
+        const auto score=q.Match(h.name,{}, {},category==Category::File);
+        rows.push_back({{score==Missing?Weak:score,category,indexed::Fold(h.name),id},i,true});
+    }
+    if(!indexed::ExplicitFile(raw)&&!indexed::LocalPath(indexed::QueryView(raw))&&
+        !q.query.folded.empty()&&q.query.folded!=L"all commands"&&!PaletteQuery(q.query.folded)){
+        for(size_t i=0;i<m.coveFindWebIdentities.size();++i){
+            const int id=kFirstWebsiteId+static_cast<int>(i);
+            if(const auto* link=ResolveWebsite(m.coveFindWebIdentities,m.launchLinks,id)){
+                const auto score=q.Match(link->name);
+                if(score<Missing)rows.push_back({{score,Category::Website,indexed::Fold(link->name),id},i,false,true});
+            }
+        }
+    }
+    // Explicit providers keep all results supplied by that provider, and theme
+    // grid / command browsing retains the established enumeration order.
+    if(!q.query.folded.empty()&&q.query.folded!=L"all commands"&&!PaletteQuery(q.query.folded))
+        std::sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return a.key<b.key;});
+    return rows;
 }
 static bool SameFindQuery(const M& m){return m.coveFindSelection>=0&&m.coveFindQuery==m.fieldEdit&&m.coveFindVisit==m.pageVisit;}
 static void FindUnavailable(M& m){
     m.coveFindUnavailable=true;
-    m.coveMessage=L"Command is no longer available. Choose another result.";
+    m.coveMessage=L"Result is no longer available. Choose another result.";
 }
 void Submit(M &m) {
-    auto req = Parse(m.fieldEdit);
+    if(m.coveFindReplayPending)return; // only arm a replay after its new results are drawn
+    if(Clean(m.fieldEdit).empty()){
+        if(!SameFindQuery(m)||m.coveFindIds.empty())return;
+        const auto ids=LandingIds(m);
+        const int index=ResolveFindCommand(m.coveFindIds,ids,m.coveResult,m.coveFindUnavailable);
+        if(index<0)return;
+        const int id=ids[static_cast<size_t>(index)];
+        if(id==find_history::kClear){
+            m.coveFindHistory.Clear();m.coveFindSelection=-1;m.coveFindIds.clear();m.coveResult=0;m.coveFindScroll=0;
+        }else if(id==find_history::kBrowse)ReplayFind(m,L"all commands");
+        else if(id==find_history::kThemes)ReplayFind(m,L"themes");
+        else if(const auto* hit=m.coveFindHistory.Find(id))ReplayFind(m,hit->query);
+        else Run(m,id); // curated shortcut, no query to record
+        return;
+    }
+    auto req = FindParse(m.fieldEdit);
     switch (req.kind) {
     case Kind::Value:
         m.coveMessage = sys::CopyText(req.text) ? L"Result copied" : L"Clipboard busy";
@@ -946,12 +1343,12 @@ void Submit(M &m) {
         else Tool(m, M::kTabTodo);
         break;
     case Kind::Note:
-        if (!m.shelf.AddText(req.text)) {
+        if (!m.shelf.AddQuickNote(req.text)) {
             m.coveMessage = L"Could not add this note";
             return;
         }
         m.shelfQuery.clear();
-        m.covePage = M::kPgShelf;
+        m.nowNotes=true;m.nowRemoveNote=0;m.covePage = M::kPgHome;
         break;
     case Kind::Brightness:
         if (m.brightPct < 0) {
@@ -970,13 +1367,41 @@ void Submit(M &m) {
     default: {
         auto list=Matches(m.fieldEdit,m);
         const bool same=SameFindQuery(m);
-        const int index=ResolveFindCommand(same?m.coveFindIds:std::vector<int>{},FindCommandIds(list),m.coveResult,same&&m.coveFindUnavailable);
+        const auto files=FindIndexQuery(m.fieldEdit,req)?m.indexedFind.Snapshot(m.fieldEdit):nullptr;
+        const auto rows=RankedFindRows(m.fieldEdit,list,files,m);
+        const auto ids=ranking::Ids(rows);
+        const int index=ResolveFindCommand(same?m.coveFindIds:std::vector<int>{},ids,m.coveResult,same&&m.coveFindUnavailable);
         if(index<0){
             if(same&&(!m.coveFindIds.empty()||m.coveFindUnavailable))FindUnavailable(m);
             return;
         }
-        const auto a=list[static_cast<size_t>(index)];
+        const auto& row=rows[static_cast<size_t>(index)];
+        if(row.website){
+            if(!same||std::find(m.coveFindIds.begin(),m.coveFindIds.end(),row.key.id)==m.coveFindIds.end())return;
+            const auto* link=ranking::ResolveWebsite(m.coveFindWebIdentities,m.launchLinks,row.key.id);
+            if(link&&!m.coveFindLaunch&&!m.coveFindLaunching)
+                m.coveFindLaunch=indexed::LaunchRequest{{link->url,link->name,false,false,indexed::Target::Website},
+                    m.fieldEdit,m.pageVisit,row.key.id};
+            return;
+        }
+        if(row.external){
+            // An index result may only launch after it was rendered for this exact
+            // query and visit. Never execute a newly arrived result on a stale Enter.
+            const int id=ids[static_cast<size_t>(index)];
+            if(!same||!files||std::find(m.coveFindIds.begin(),m.coveFindIds.end(),id)==m.coveFindIds.end())return;
+            if(!m.coveFindLaunch&&!m.coveFindLaunching)
+                m.coveFindLaunch=indexed::LaunchRequest{files->hits[row.source],m.fieldEdit,m.pageVisit,id};
+            return;
+        }
+        const auto a=list[row.source];
+        const S query=m.fieldEdit;
         Run(m, a.cmd);
+        // Only actions with a confirmed navigation/sheet outcome. No toggles,
+        // failed pin operations or spoken/free-form commands enter history.
+        if(a.cmd<M::kPageIds||(a.cmd>=Tab&&a.cmd<FirstPalette)||
+            (a.cmd==Settings&&m.settingsOpen)||(a.cmd==Wifi&&m.wifiOpen)||
+            (a.cmd==Bluetooth&&m.btOpen)||(a.cmd==Calendar&&m.calOpen)||(a.cmd==Mixer&&m.mixerOpen))
+            m.coveFindHistory.Record(query,a.name,find_history::Source::Command);
         if (m.covePage < 0 && m.coveMessage.empty())
             m.coveMessage = S(a.name) + L"  ·  Done";
         return;
@@ -984,6 +1409,107 @@ void Submit(M &m) {
     }
     m.field = M::kFieldNone;
     m.fieldEdit.clear();
+}
+static void FindField(PageCtx& p,R field,bool active) {
+    auto& m=p.m;auto& ui=p.ui;const auto& t=p.shell;
+    auto& edit=m.findEdit;
+    const auto& text=m.fieldEdit;
+    const auto id=Ui::Id("cv.command");
+    const auto hit=ui.Button(id,field);ui.Name(L"Find",text);
+    if(hit.clicked){
+        m.field=M::kFieldCommand;active=true;
+        m.coveMessage.clear();p.wantFindFocus=true;
+    }
+    const R clip=Rect(field.left+45,field.top,Width(field)-60,Height(field));
+    text_entry::Draw(ui,t,id,clip,text,edit,active,L"Search apps, files and settings",Weight::Regular,16.f);
+}
+static void FindLanding(PageCtx& p){
+    auto& m=p.m;auto& ui=p.ui;auto& c=ui.C();const auto& t=p.shell;const auto r=p.area;
+    const auto shortcuts=LandingActions();
+    auto ids=LandingIds(m);
+    const auto& recent=m.coveFindHistory.Entries();
+    const R view{r.left,r.top+82,r.right,r.bottom-38};
+    if(Height(view)<=1)return;
+    FindLandingLayout layout{FindLandingLayout::Columns(Width(view)-14),static_cast<int>(recent.size()),Height(view)};
+    m.coveResultCols=layout.cols;
+    if(!m.coveFindIds.empty()){
+        const int mapped=ResolveFindCommand(m.coveFindIds,ids,m.coveResult);
+        m.coveResult=mapped<0?0:mapped;
+    }
+    m.coveFindIds=std::move(ids);
+    m.coveResult=std::clamp(m.coveResult,0,layout.Count()-1);
+    if(m.coveFindSelection!=m.coveResult){
+        const float reveal=layout.Reveal(m.coveFindScroll,m.coveResult);
+        // A keyboard-selected recent item must have a visible hit target on
+        // this frame, even when the taller footer shortens the viewport.
+        if(std::fabs(reveal-m.coveFindScroll)>.01f)ui.Snap(Ui::Id("cv.find.scroll"),reveal);
+        m.coveFindScroll=reveal;
+    }
+    m.coveFindScroll=layout.Clamp(m.coveFindScroll);
+    const float before=m.coveFindScroll;
+    const float wheel=ui.Wheel({-100000.f,-100000.f,100000.f,100000.f});
+    if(wheel!=0&&layout.MaxScroll()>1.f){m.coveFindScroll=layout.Clamp(before-wheel*48);ui.NoteScroll(Ui::Id("cv.find.scroll")^0x7b8b1d31u);}
+    float off=sheet::Scroll(ui,"cv.find.scroll",m.coveFindScroll,view,layout.Content(),false);
+    if(std::fabs(m.coveFindScroll-before)>.01f){
+        m.coveResult=layout.InView(m.coveResult,m.coveFindScroll);
+        ui.Snap(Ui::Id("cv.find.scroll"),m.coveFindScroll);off=m.coveFindScroll;
+    }
+    m.coveFindSelection=m.coveResult;
+    const float usable=Width(view)-(layout.MaxScroll()>1.f?14.f:0.f),step=(std::min)(usable,430.f)/layout.cols;
+    int chosen=-1;
+    auto hitRect=[&](R box){return R{box.left,(std::max)(view.top,box.top),box.right,(std::min)(view.bottom,box.bottom)};};
+    c.PushClip(view);
+    for(int i=0;i<FindLandingLayout::shortcuts;++i){
+        const auto& a=shortcuts[static_cast<size_t>(i)];
+        const int rowCount=(std::min)(layout.cols,FindLandingLayout::shortcuts-(i/layout.cols)*layout.cols);
+        const float inset=(std::max)(0.f,(usable-rowCount*step)/2.f);
+        const R box=Rect(view.left+inset+(i%layout.cols)*step+2,view.top+layout.Top(i)-off+2,step-4,FindLandingLayout::quickH-4);
+        const auto hit=hitRect(box);if(Height(hit)<=0)continue;
+        auto action=ui.Button(Ui::Id("cv.action",800+a.cmd),hit);ui.Name(a.name);
+        const bool selected=m.coveResult==i;
+        if(selected||action.hover)c.Fill(box,8,t.accent.Alpha(selected?.13f:.07f));
+        if(selected)c.Stroke(box,8,t.accent.Alpha(.5f),1);
+        c.Icon(a.icon,{(box.left+box.right)/2,box.top+13},18,selected?t.accentHi:t.textDim);
+        c.Text(a.name,Rect(box.left+1,box.top+24,Width(box)-2,18),Weight::Medium,11.5f,selected?t.accentHi:t.text,Align::Center);
+        if(action.clicked)chosen=i;
+    }
+    if(recent.empty()){
+        c.Text(L"Recent searches appear here after opening a result.",Rect(view.left+5,view.top+layout.HeaderTop()-off,usable-10,32),
+            Weight::Regular,11.5f,t.textDim);
+    }else{
+        const R header=Rect(view.left+5,view.top+layout.HeaderTop()-off,usable-10,FindLandingLayout::headerH);
+        c.Text(L"Recent searches (this session)",Rect(header.left,header.top,Width(header)-55,Height(header)),Weight::Medium,11.5f,t.textDim);
+        const R clear=Rect(header.right-52,header.top,52,Height(header));
+        if(Height(hitRect(clear))>0){
+            auto hit=ui.Button(Ui::Id("cv.find.clear"),hitRect(clear));ui.Name(L"Clear recent searches");
+            const bool selected=m.coveResult==layout.ClearIndex();
+            if(selected||hit.hover)c.Fill(clear,7,t.cardHi);
+            c.Text(L"Clear",clear,Weight::Medium,11.5f,selected?t.accentHi:t.textDim,Align::Center);
+            if(hit.clicked)chosen=layout.ClearIndex();
+        }
+        for(int j=0;j<layout.recent;++j){
+            const int i=FindLandingLayout::shortcuts+j;
+            const auto& e=recent[static_cast<size_t>(j)];
+            const R box=Rect(view.left+2,view.top+layout.Top(i)-off+1,usable-4,FindLandingLayout::recentH-2);
+            const auto hit=hitRect(box);if(Height(hit)<=0)continue;
+            const auto id=Ui::Id("cv.find.recent",e.id);
+            auto action=ui.Button(id,hit);ui.MarkText(id);ui.Name(L"Search again",e.query);
+            const bool selected=m.coveResult==i;
+            if(selected||action.hover)c.Fill(box,8,t.accent.Alpha(selected?.12f:.06f));
+            c.Icon(glyph::Schedule,{box.left+16,(box.top+box.bottom)/2},15,t.textDim);
+            c.TextOnce(e.query,Rect(box.left+34,box.top,Width(box)-38,Height(box)),Weight::Regular,12.5f,selected?t.accentHi:t.text);
+            if(action.clicked)chosen=i;
+        }
+    }
+    c.PopClip();sheet::Fades(ui,t,"cv.find.scroll",view,off,layout.Content());
+    const float y=r.bottom-35;
+    const float allW=(std::min)(115.f,Width(r)*.5f),themeW=(std::min)(150.f,Width(r)-allW-6);
+    if(Chip(p,990,Rect(r.left,y,allW,32),L"All commands",m.coveResult==layout.BrowseIndex()))chosen=layout.BrowseIndex();
+    if(w::Chip(ui,t,Ui::Id("cv.chip",991),Rect(r.right-themeW,y,themeW,32),L"Themes",m.coveResult==layout.ThemesIndex(),glyph::Palette))chosen=layout.ThemesIndex();
+    if(chosen>=0){
+        m.coveResult=chosen;m.coveFindNavigated=true;m.coveFindUnavailable=false;
+        Submit(m);if(m.coveFindReplayPending)p.wantFindFocus=true;ui.Wake();
+    }
 }
 static void Search(PageCtx &p) {
     auto &m = p.m;
@@ -994,33 +1520,50 @@ static void Search(PageCtx &p) {
     bool active = m.field == M::kFieldCommand;
     if (active && (m.coveMessage == L"float" || m.coveMessage == L"themes")) {
         m.fieldEdit = m.coveMessage;
+        m.findEdit={};
         m.coveMessage.clear();
     }
     if(!SameFindQuery(m)){
+        if(m.coveFindSelection>=0&&m.coveFindQuery!=m.fieldEdit)m.findEdit={};
+        m.coveFindNavigated=false;
         m.coveFindQuery=m.fieldEdit;m.coveFindVisit=m.pageVisit;
         m.coveFindSelection=0;m.coveFindScroll=0;m.coveFindIds.clear();m.coveFindUnavailable=false;
+        m.coveFindWebIdentities.clear();
         p.ui.Snap(Ui::Id("cv.find.scroll"),0);
     }
+    const auto req=FindParse(m.fieldEdit);
+    const bool indexQuery=FindIndexQuery(m.fieldEdit,req);
+    if(indexQuery&&m.notify)m.indexedFind.Request(m.fieldEdit,m.notify,WM_APP_INDEXEDFIND);
+    else m.indexedFind.Invalidate();
+    const auto files=indexQuery?m.indexedFind.Snapshot(m.fieldEdit):nullptr;
     R field = Rect(r.left, r.top, Width(r), 46);
     c.Fill(field, 15, t.track);
     c.Stroke(field, 15, active ? t.accent : t.line, 1);
     c.Icon(glyph::Search, {r.left + 23, r.top + 23}, 21, t.textDim);
-    c.Text(m.fieldEdit.empty() ? L"Find a tool, scene, theme or calculation" : m.fieldEdit + (active ? L"|" : L""),
-           Rect(r.left + 45, r.top, Width(r) - 60, 46), Weight::Regular, 16, m.fieldEdit.empty() ? t.textDim : t.text);
-    if (p.ui.Button(Ui::Id("cv.command"), field).clicked) {
-        m.field = M::kFieldCommand;
-        m.coveMessage.clear();
-        p.wantFindFocus = true;
-    }
+    FindField(p,field,active);
+    m.coveFindReplayPending=false;
     if (PaletteQuery(Lower(Clean(m.fieldEdit)))) {
         c.Text(narrow(r) ? L"Choose a theme" : L"Choose a theme     ·     ↑ ↓  Select       Enter  Apply",
                Rect(r.left + 8, r.top + 48, Width(r) - 16, 30), Weight::Regular, 12, t.textDim);
         PaletteGrid(p);
         return;
     }
-    c.Text(m.coveMessage.empty() ? L"timer 15m    ·    volume 35    ·    focus 25    ·    task Buy tea" : m.coveMessage,
+    const auto sourceMode=indexed::SearchMode(m.fieldEdit);
+    const S hint=files&&(files->status==indexed::Status::Pending||files->filesPending)?
+        (sourceMode==indexed::Mode::Apps?L"Finding installed apps…":
+         sourceMode==indexed::Mode::Recent?L"Finding matching recent files…":
+         sourceMode==indexed::Mode::Settings?L"Finding settings…":L"Searching Windows index…"):
+        files&&(files->status==indexed::Status::Unavailable||files->indexUnavailable)?L"Windows index unavailable • local commands remain":
+        sourceMode==indexed::Mode::Apps?L"Apps":
+        sourceMode==indexed::Mode::Settings?L"Windows settings":
+        sourceMode==indexed::Mode::Recent?L"Recent files":
+        indexQuery?(indexed::LocalPath(indexed::QueryView(m.fieldEdit))?L"Local path":
+            sourceMode==indexed::Mode::Literal?L"Literal filename search":sourceMode==indexed::Mode::Files?L"Files":
+            files&&files->appsPending?L"Checking installed apps…":L""):
+        indexed::ExplicitFile(m.fieldEdit)?L"Enter at least 3 characters":
+        m.fieldEdit.empty()?L"a: Apps     s: Settings     f: Files     r: Recent":L"";
+    c.Text(m.coveMessage.empty() ? hint : m.coveMessage,
            Rect(r.left + 8, r.top + 48, Width(r) - 18, 30), Weight::Regular, 12, t.textDim);
-    auto req = Parse(m.fieldEdit);
     if (req.kind == Kind::Value) {
         c.Text(req.text, Rect(r.left + 8, r.top + 88, Width(r) - 110, 65), Weight::Medium, 28, t.text);
         if (Chip(p, 621, Rect(r.right - 90, r.top + 104, 86, 34), L"Copy", true))
@@ -1028,7 +1571,7 @@ static void Search(PageCtx &p) {
         return;
     }
     if (req.kind != Kind::Unrecognized) {
-        S label = req.kind == Kind::Task ? L"Add task" : req.kind == Kind::Note ? (m.shelf.Keep() ? L"Save note to Shelf" : L"Add note until Cove closes") : req.text;
+        S label = req.kind == Kind::Task ? L"Add task" : req.kind == Kind::Note ? (m.shelf.Keep() ? L"Save quick note" : L"Add note until Cove closes") : req.text;
         S detail = req.kind == Kind::Timer || req.kind == Kind::Focus ? fmt::Clock(req.value)
                    : (req.kind == Kind::Task || req.kind == Kind::Note) ? req.text
                                                                       : L"";
@@ -1036,25 +1579,38 @@ static void Search(PageCtx &p) {
             Submit(m);
         return;
     }
+    if(Clean(m.fieldEdit).empty()){FindLanding(p);return;}
     auto list=Matches(m.fieldEdit,m);
-    auto currentIds=FindCommandIds(list);
+    if(!indexed::ExplicitFile(m.fieldEdit)&&!indexed::LocalPath(indexed::QueryView(m.fieldEdit)))
+        ranking::RefreshWebsites(m.coveFindWebIdentities,m.launchLinks);
+    auto rows=RankedFindRows(m.fieldEdit,list,files,m);
+    const bool pointerBusy=p.ui.In().pressed||p.ui.In().down||p.ui.In().released;
+    if(pointerBusy&&!m.coveFindIds.empty())ranking::PreserveShown(rows,m.coveFindIds);
+    auto currentIds=ranking::Ids(rows);
     // Keyboard may have stepped the previous result index before this frame.
     // Resolve against the last displayed IDs before replacing that snapshot.
     if(!m.coveFindUnavailable&&!m.coveFindIds.empty()){
         const int mapped=ResolveFindCommand(m.coveFindIds,currentIds,m.coveResult);
         if(mapped<0){FindUnavailable(m);p.ui.Wake();}
-        else m.coveResult=mapped;
+        else if(!m.coveFindNavigated&&!pointerBusy&&m.coveResult==0&&mapped>0){
+            // Promote a better result only before deliberate navigation.
+            m.coveResult=0;
+        }else m.coveResult=mapped;
     }
     m.coveFindIds=std::move(currentIds);
-    int size=(int)list.size();
+    int size=static_cast<int>(m.coveFindIds.size());
     if (!size) {
         const S query=Lower(Clean(m.fieldEdit));
         const bool translate=query==L"translate"||query==L"translation"||query==L"translator";
-        c.Text(translate?L"Text translation is not available in Cove.":L"No matches", Rect(r.left + 8, r.top + 88, Width(r) - 16, 35), Weight::Regular, 14, t.text);
+        const S label=translate?L"Text translation is not available in Cove.":
+            files&&(files->status==indexed::Status::Pending||files->appsPending||files->filesPending)?L"Searching…":
+            files&&files->status==indexed::Status::Unavailable?L"No command matches. Windows Search is unavailable.":
+            indexQuery?L"No matching results":
+            indexed::ExplicitFile(m.fieldEdit)?L"Type a filename":L"No matches";
+        c.Text(label, Rect(r.left + 8, r.top + 88, Width(r) - 16, 35), Weight::Regular, 14, t.text);
         if(translate)c.Text(L"Keyboard language changes your input language only.",Rect(r.left+8,r.top+122,Width(r)-16,24),Weight::Regular,11.5f,t.textDim);
         return;
     }
-    const bool landing = Clean(m.fieldEdit).empty();
     const int cols = narrow(r) ? 1 : 2;
     m.coveResultCols = cols;
     const R view{r.left,r.top+82,r.right,r.bottom-28};
@@ -1067,9 +1623,18 @@ static void Search(PageCtx &p) {
     const float before=m.coveFindScroll;
     const uint32_t railId=Ui::Id("cv.find.scroll")^0x7b8b1d31u;
     const R rail{view.right-9,view.top+5,view.right,view.bottom-5};
-    const bool manualScroll=(p.ui.In().wheel!=0&&Inside(view,p.ui.In().mouse))||
+    // Find owns vertical wheel input anywhere in its drawer; the native
+    // handler never gives it to the page rail. Keep the actual pointer for
+    // hit-tests, and leave scrollbar drag behavior to the shared slider.
+    const float wheel=p.ui.Wheel({-100000.f,-100000.f,100000.f,100000.f});
+    const bool manualScroll=wheel!=0||
         p.ui.IsActive(railId)||(p.ui.In().pressed&&Inside(rail,p.ui.In().pressPos));
-    float off=sheet::Scroll(p.ui,"cv.find.scroll",m.coveFindScroll,view,layout.Content());
+    if(manualScroll)m.coveFindNavigated=true;
+    if(wheel!=0&&layout.MaxScroll()>1.f){
+        m.coveFindScroll=layout.ClampScroll(m.coveFindScroll-wheel*60.f);
+        p.ui.NoteScroll(railId);
+    }
+    float off=sheet::Scroll(p.ui,"cv.find.scroll",m.coveFindScroll,view,layout.Content(),false);
     // A manual scroll must never leave Enter armed on a hidden command.
     // Drag and wheel share one continuous coordinate; no paged results.
     if(std::fabs(m.coveFindScroll-before)>.01f){
@@ -1080,30 +1645,55 @@ static void Search(PageCtx &p) {
     }
     m.coveFindSelection=m.coveResult;
     const auto visible=layout.Visible(off);
+    int firstIcon=files?static_cast<int>(files->hits.size()):0,endIcon=0;
+    for(int i=visible.first;i<visible.end;++i)if(rows[static_cast<size_t>(i)].external){
+        const int at=static_cast<int>(rows[static_cast<size_t>(i)].source);
+        firstIcon=(std::min)(firstIcon,at);endIcon=(std::max)(endIcon,at+1);
+    }
+    float findDpiX=96.f,findDpiY=96.f;
+    c.Target()->GetDpi(&findDpiX,&findDpiY);
+    find_art::Visible(files,firstIcon,endIcon,m.notify,WM_APP_INDEXEDFIND,(std::max)(findDpiX,findDpiY));
     const float step=(Width(view)-(layout.MaxScroll()>1.f?14.f:0.f))/cols;
     int chosen=-1;
     c.PushClip(view);
     for(int i=visible.first;i<visible.end;++i){
-        const auto& a=list[i];
         R box=Rect(view.left+(i%cols)*step+2,view.top+(i/cols)*FindResultsLayout::rowH-off+2,step-5,FindResultsLayout::rowH-5);
         R hit{box.left,(std::max)(box.top,view.top),box.right,(std::min)(box.bottom,view.bottom)};
         if(Height(hit)<=0)continue;
         c.Fill(box,10,t.card);
         const bool selected=!m.coveFindUnavailable&&i==m.coveResult;
         c.Stroke(box,10,selected?t.accent.Alpha(.55f):t.hairTop.Alpha(.55f),1);
-        if(Row(p,800+a.cmd,box,a.icon,a.name,a.detail,selected,&hit))chosen=i;
+        const auto& row=rows[static_cast<size_t>(i)];
+        if(row.website){
+            const auto& link=m.coveFindWebIdentities[row.source];
+            ID2D1Bitmap* logo=launch::art::Bitmap(c,link.icon);
+            if(!logo)if(const auto* mark=launch::BundledAiMark(launch::Host(link.url),link.icon))logo=launch::art::Bitmap(c,*mark);
+            if(Row(p,800+row.key.id,box,glyph::OpenNew,link.name,L"Website shortcut",selected,&hit,logo))chosen=i;
+        }else if(!row.external){
+            const auto& a=list[row.source];
+            if(Row(p,800+a.cmd,box,a.cmd==Settings?find_visual::CoveSetting().icon:a.icon,a.name,a.detail,selected,&hit))chosen=i;
+        }else if(files){
+            const auto& file=files->hits[row.source];
+            // Show only the result type; a path appears solely to distinguish
+            // duplicate file names, not as a long noisy subtitle on every row.
+            const auto visual=file.target==indexed::Target::Setting?find_visual::WindowsSetting():file.application?find_visual::App(file.path):find_visual::File(file.name,file.directory,file.target==indexed::Target::Recent);
+            S label=visual.label;
+            const bool duplicate=!file.application&&file.target!=indexed::Target::Setting&&std::count_if(files->hits.begin(),files->hits.end(),[&](const auto& other){
+                return _wcsicmp(other.name.c_str(),file.name.c_str())==0;
+            })>1;
+            if(duplicate&&!file.application&&file.target!=indexed::Target::Setting){
+                auto slash=file.path.find_last_of(L'\\');
+                if(slash!=S::npos)label+=L" • "+file.path.substr(0,slash);
+            }
+            if(Row(p,800+m.coveFindIds[static_cast<size_t>(i)],box,visual.icon,(file.application&&S(visual.label)==L"Windows Settings app")?S(L"Windows Settings"):file.name,label,selected,&hit,find_art::Bitmap(c,file)))chosen=i;
+        }
     }
     c.PopClip();
     sheet::Fades(p.ui,t,"cv.find.scroll",view,off,layout.Content());
-    if(chosen>=0){m.coveResult=chosen;if(m.coveFindUnavailable)m.coveMessage.clear();m.coveFindUnavailable=false;Submit(m);return;}
+    if(chosen>=0){m.coveFindNavigated=true;m.coveResult=chosen;if(m.coveFindUnavailable)m.coveMessage.clear();m.coveFindUnavailable=false;Submit(m);return;}
     const float y=r.bottom-25;
-    if(landing){
-        if(Chip(p,990,Rect(r.left,y,115,25),L"All commands")){m.fieldEdit=L"all commands";m.coveResult=0;m.field=M::kFieldCommand;p.wantFindFocus=true;}
-        if(Chip(p,991,Rect(r.left+121,y,88,25),L"Themes")){m.fieldEdit=L"themes";m.coveResult=0;m.field=M::kFieldCommand;p.wantFindFocus=true;}
-    }else{
-        c.Text(std::to_wstring(visible.first+1)+L"–"+std::to_wstring(visible.end)+L" of "+std::to_wstring(size),
-               Rect(r.right-110,y,106,25),Weight::Regular,11.5f,t.textDim,Align::Right);
-    }
+    c.Text(std::to_wstring(visible.first+1)+L"-"+std::to_wstring(visible.end)+L" of "+std::to_wstring(size),
+        Rect(r.right-110,y,106,25),Weight::Regular,11.5f,t.textDim,Align::Right);
 }
 void Page(PageCtx &p, int id) {
     switch (id) {
@@ -1121,6 +1711,9 @@ void Page(PageCtx &p, int id) {
         break;
     case M::kPgScenes:
         Scenes(p);
+        break;
+    case M::kPgLinks:
+        DrawLaunchLinks(p);
         break;
     case M::kPgFind:
         Search(p);

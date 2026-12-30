@@ -79,7 +79,7 @@ void Board::DrawTile(const Model::BoardTile& tile, const D2D1_RECT_F& r, int ind
     case Model::kBdWeather:
         if (model.WeatherOn() && model.wx.valid) {
             D2D1_RECT_F content=r; content.bottom-=16.f*k;
-            weather_credit::Link(ui, Ui::Id("bd.weather.credit", index), Rect(r.left+8*k, r.bottom-16*k, Width(r)-16*k,14*k), t.accentHi, true, 10.f*k, Align::Right);
+            weather_credit::Link(ui, Ui::Id("bd.weather.credit", index), Rect(r.left+8*k, r.bottom-16*k, Width(r)-16*k,14*k), t.textDim, true, 10.f*k, Align::Right);
             TileWeather(content, k);
         } else TileWeather(r,k);
         break;

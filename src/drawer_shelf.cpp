@@ -445,7 +445,7 @@ int Drawer::VerifyShelf() {
     // Simulate the real deactivation callback without activating another
     // application or relying on physical cursor location. Keep this fixture
     // last: the isolated process exits after VerifyShelf.
-    if(!shelf.VerifyCapturePrivacy())return 86;
+    if(!shelf.VerifyCapturePrivacy())return static_cast<int>(GetLastError());
     const auto priorContext=model.contextualIsland;
     const bool priorPin=pinNow,priorOpen=opened;
     const int priorPage=page;
@@ -501,7 +501,7 @@ bool Drawer::DropEnter(bool handoff) {
     KillTimer(hwnd,kShelfHandoffTimer);
     if(!shelfDragActive){model.shelfSuccessAt=model.shelfCancelAt=0;shelfDragActive=true;shelfWasOpen=opened;shelfWasAuto=pageAuto;shelfPreviousPage=page;shelfTargetActive=false;}
     if(!handoff)shelfTargetActive=true;
-    KillTimer(hwnd, kHoverTimer);
+    KillTimer(hwnd, kHoverTimer);hoverIntent.Cancel();
     KillTimer(hwnd, kCloseTimer);
     armed = false;
     if (!opened) { // closed: it drops open straight onto the shelf, no slide from another page

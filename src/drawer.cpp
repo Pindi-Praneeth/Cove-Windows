@@ -1,11 +1,21 @@
+#include "find_landing_layout.h"
+#include "text_entry_keys.h"
+#include "find_web.h"
+#include "launch_icon_art.h"
 #include "drawer.h"
+#include "render_idle_policy.h"
 #include "interaction_motion.h"
+#include "find_results_layout.h"
+#include "indexed_find_policy.h"
 #include "drawer_corner_policy.h"
 #include "device_sheet_layout.h"
 #include "appearance_policy.h"
 #include "verification.h"
+#include "primary_nav_order.h"
 #include "feeds.h"
 #include "cove.h"
+#include "report.h"
+#include "find_icons.h"
 #include "deskpill.h"
 #include "cove_logic.h"
 #include "board.h"
@@ -16,6 +26,7 @@
 #include "faces_state.h"
 #include "glyphs.h"
 #include "shelf_capture_fx.h"
+#include "notice_policy.h"
 #include "mem.h"
 #include "chrome.h"
 #include "starfall.h"
@@ -105,6 +116,8 @@ Drawer::Drawer(const Config& c, Model& m) : cfg(c), model(m) {
 }
 
 Drawer::~Drawer() {
+    cove::launch::art::Reset();
+    cove::find_art::Reset();
     model.lyrics.Notify(nullptr,0); // worker cannot notify a destroyed/reused HWND
     UnregisterHotKey(hwnd, kBoardKey);
     boards.clear();
@@ -171,7 +184,7 @@ bool Drawer::Create(HINSTANCE instance) {
             if (model.contextualIsland) {
                 // The editor may have changed the anchor while the drawer was hidden.
                 // Relocate the actual hot zone immediately, not on the next open.
-                KillTimer(hwnd, kHoverTimer);
+                KillTimer(hwnd, kHoverTimer);hoverIntent.Cancel();
                 armed = false;
                 Resize(wantH > 0 ? wantH : kStrip, false);
                 BuildStrips();
@@ -298,7 +311,7 @@ D2D1_MATRIX_3X2_F Drawer::EdgeXform() const {
 constexpr ULONGLONG kWarmMs = 20000; // no efficiency mode this long after launch: the first frames and sign-in's rush get full cores
 
 void Drawer::ReleaseLater() {
-    if (!opened && !peeking && !alarmBanner && spring.value <= 0 && cfg.gpuIdleSec > 0)
+    if ((ctx || d3d) && !opened && !peeking && !alarmBanner && spring.value <= 0 && cfg.gpuIdleSec > 0)
         SetTimer(hwnd, kReleaseTimer, (UINT)cfg.gpuIdleSec * 1000, nullptr); // timer handler re-checks state
 }
 
@@ -343,7 +356,10 @@ void Drawer::Resize(float hDip, bool topmost) {
             y=cove::IslandAlongStart(work.top,work.bottom,h,model.MonitorWidth(monitorId,!deskView),model.MonitorPosition(monitorId,!deskView),nativeScale,idle);
         } else y = work.top + (work.bottom - work.top - h) / 2;
     }
-    SetWindowPos(hwnd, topmost ? HWND_TOPMOST : nullptr, x, y, w, h,
+    RECT previous{};
+    const bool unchanged = !topmost && GetWindowRect(hwnd, &previous) &&
+        previous.left == x && previous.top == y && previous.right == x + w && previous.bottom == y + h;
+    if (!unchanged) SetWindowPos(hwnd, topmost ? HWND_TOPMOST : nullptr, x, y, w, h,
                  SWP_NOACTIVATE | (topmost ? 0 : SWP_NOZORDER)); // only re-raise z-order when opening
     // a narrower window for the pill would move what's on screen when it grows into the panel: the pill would jump aside for a frame.
     // so the window keeps its width and a region makes everything beside the pill click-through; opening just lifts the region
@@ -388,7 +404,7 @@ void Drawer::TrackLeave() {
     tracking = TrackMouseEvent(&t) != FALSE;
 }
 
-UINT Drawer::CloseDelay() const {return cove::TrayLeaveDelay((UINT)cfg.closeMs,model.contextualIsland,opened,page==Model::kPgControls||model.nowShortcutEdit||model.settingsOpen);}
+UINT Drawer::CloseDelay() const {return cove::TrayLeaveDelay((UINT)cfg.closeMs,model.contextualIsland,opened,page==Model::kPgFind||page==Model::kPgControls||model.nowShortcutEdit||model.settingsOpen);}
 
 bool Drawer::MouseIn() const {
     POINT p;
@@ -433,6 +449,7 @@ void Drawer::Open() {
     if(peeking)completion={};
     peekFloatGap=0.f; shapeC.Reset();
     peeking = false; // peek upgrades to full open
+    toastDwell.Clear();
     alarmBanner = drinkAsk = meetAsk = false;
     alarmHot = 0;
     for (sys::Toast t; model.notifyWatch.Pop(t);) {} // the rest of a notification queue would only show stale once it closes
@@ -510,7 +527,7 @@ void Drawer::KeyQuickShelf() {
     // Never persist these temporary geometry/placement decisions.
     mon=popupMonitor;edgeNow=0;layNow=Model::kLayHorizontal;hidden=false;
     followTo=adoptTo=nullptr;followCall=false;
-    KillTimer(hwnd,kFollowTimer);KillTimer(hwnd,kAdoptTimer);KillTimer(hwnd,kHoverTimer);
+    KillTimer(hwnd,kFollowTimer);KillTimer(hwnd,kAdoptTimer);KillTimer(hwnd,kHoverTimer);hoverIntent.Cancel();
     FreeDev(); Place(); BuildStrips(); SyncHide();
     if(!quickShelfActive || hidden) { if(quickShelfActive)RestoreQuickShelf(); return; }
     ShowWindow(hwnd,SW_SHOWNOACTIVATE);
@@ -549,6 +566,25 @@ void Drawer::RestoreQuickShelf(bool resume) {
     Redraw();
 }
 
+void Drawer::KeyFind() {
+    const bool inFind=opened&&page==Model::kPgFind&&model.field==Model::kFieldCommand;
+    if(hidden||(overFull&&!model.pillFullOpen)||stage||studio||newsView||alarmBanner||tourStep>=0||
+       dragging||dragSelf||shelfDragActive||quickShelfActive||model.coveFindLaunching||frameActive||
+       model.settingsOpen||model.calOpen||model.mixerOpen||model.wifiOpen||model.btOpen||
+       (model.Typing()&&!inFind)||Entry::Get().focus||StagePrefs::Get().capture||model.clipKeyWhich)return;
+    if(inFind&&GetForegroundWindow()==hwnd){
+        if(!Pinned())Close();
+        else {model.field=Model::kFieldNone;SyncTyping();ui.Unfocus();Redraw();}
+        return;
+    }
+    if(!opened){
+        KeyOpen(); // standard monitor selection and focus ownership
+        if(!opened||newsView||tourStep>=0)return;
+    }
+    if(page!=Model::kPgFind)SetPage(Model::kPgFind);
+    else {model.field=Model::kFieldCommand;findFocusRequested=true;Redraw();}
+}
+
 void Drawer::KeyOpen() {
     if(quickShelfActive && !opened){RestoreQuickShelf();}
     if (opened && !Pinned()) {
@@ -583,12 +619,20 @@ void Drawer::KeyOpen() {
 }
 
 void Drawer::Close(bool rememberPage) {
-    findFocusRequested = findDismissPending = false;
+    KillTimer(hwnd,kCaretTimer);
+    completedEditHold=false;model.primaryReorder=false;
+    model.textFocusSuspended=false;model.ResetTextEdit();
+    cove::launch::art::Reset();
+    cove::find_art::Reset();
+    model.indexedFind.Cancel();model.coveFindLaunch.reset();
+    findInteractionUntil=0;
+    findFocusRequested = findDismissPending = navFocusRequested = false;
     completion={};
     waitForPointerMove=false;
     if (tourStep >= 0) TourEnd(); // never leave a hidden guide armed
     tourClosing=false;
     model.sceneTriggerOpen=false;
+    model.CancelLaunchEdit();model.launchManaging=false;
     KillTimer(hwnd,kShelfHandoffTimer);
     if(shelfDragActive&&page==Model::kPgShelf){
         if(shelfPreviousPage!=page&&model.HasPage(shelfPreviousPage))SetPage(shelfPreviousPage);
@@ -608,6 +652,7 @@ void Drawer::Close(bool rememberPage) {
     KillTimer(hwnd, kCloseTimer);
     KillTimer(hwnd, kPeekTimer);
     peeking = false;
+    toastDwell.Clear();
     alarmBanner = drinkAsk = meetAsk = false;
     alarmHot = 0;
     alarmSnoozeR = alarmDismissR = {};
@@ -627,8 +672,9 @@ void Drawer::Close(bool rememberPage) {
     model.alarmEditId = -1;
     model.CloseFace(); // what was typed in a widget is kept
     if (model.shelfField == Model::kShelfNote) model.CommitShelfNote(); // a note half typed is kept, like a city
+    model.nowNotes=false;model.nowRemoveNote=0;
     model.shelfField = Model::kShelfNone; // the search text stays for next time, the keyboard goes back
-    ShelfClosed();
+    ShelfClosed();model.shelfQuery.clear();model.shelfOpenSaved=false;
     Entry::Get().Drop(); // whatever was typed goes with the panel
     StagePrefs::Get().capture = 0; // a fullscreen key half picked is dropped with the panel
     model.clipKeyWhich = 0; // and a clip key
@@ -667,10 +713,11 @@ bool Drawer::Stays() const {
     return PillStays(model) || (model.pillDesk && deskView);
 }
 
-void Drawer::SyncStay() {
+void Drawer::SyncStay(bool deskSynced) {
     if(quickShelfActive)return; // no ambient island may reopen or move a temporary Shelf
     if (model.contextualIsland && desk) {
-        if (island && !opened && !peeking) { Close(); spring.value = 0; islandLook = false; Resize(kStrip, false); }
+        const bool retiredLegacy = island && !opened && !peeking;
+        if (retiredLegacy) { Close(); spring.value = 0; islandLook = false; Resize(kStrip, false); }
         stayWasAlways = false;
         // The hidden hover strip follows the visible context's footprint, but
         // keeps the user's saved horizontal anchor even when the app pill narrows.
@@ -685,7 +732,7 @@ void Drawer::SyncStay() {
             if(anchorChanged||std::fabs(winW-expected)>1.f)Resize(kStrip,false);
             if(anchorChanged||(screensNow==1&&contextStripAppMonitor!=ContextAppMonitor()))BuildStrips();
         }
-        SyncDesk();
+        if (!deskSynced || retiredLegacy) SyncDesk();
         if(!opened&&!peeking&&!dragging&&!alarmBanner&&spring.value<=.5f){
             // While the compact island owns input, the invisible strip has no hit region.
             bool compact=LongOn(mon);
@@ -749,7 +796,8 @@ bool Drawer::PeekCompletion(const std::wstring& title,const std::wstring& detail
     // Do not interrupt an intentional Alt/capture dodge or a hidden surface.
     if(!finish::CanPeekCompletion(opened||peeking,dodging||dodgeReturning,Unseen(),hidden)||
        quickShelfActive||dragging||stage||studio||shotPick||shotEdit)return false;
-    return Peek(title,detail,icon);
+    if(!Peek(title,detail,icon))return false;
+    peekCompletionNotice=true;return true;
 }
 
 void Drawer::Celebrate(finish::Kind event,ULONGLONG stamp) {
@@ -819,7 +867,7 @@ void Drawer::OnSecond() {
     }
     if (warmTrim && GetTickCount64() - bornAt >= kWarmMs && Settled()) warmTrim = trimOwed = false, gfx::GiveBack(); // what the launch left behind, once its rush is over: any sooner and the first frames fault it all back in
     if (!opened) {
-        SyncStay();
+        SyncStay(true); // ownership already synchronized above; avoid another fullscreen/context scan
         if (island && (Bubble()?model.LiveCount():0) != bubbleNow) Resize(wantH, false); // the bubble came or went: the live region follows
         if (island && !Unseen()) { // a still pill redraws only when what it shows changed: the minute, a widget, the bubble's time
             std::wstring sig = PillSig();
@@ -859,7 +907,7 @@ void Drawer::Dodge(UINT ms, HWND from, bool hover) { // the pill steps out from 
     if (!dodging) {
         dodging = true;
         if (GetCapture() == hwnd) ReleaseCapture();
-        KillTimer(hwnd, kHoverTimer);
+        KillTimer(hwnd, kHoverTimer);hoverIntent.Cancel();
         KillTimer(hwnd, kCloseTimer);
         armed = false;
         Resize(wantH, false); // the empty region
@@ -925,6 +973,9 @@ void Drawer::AsideDesks(bool on, bool hoverReturn) {
 void Drawer::SetPage(int p) {
     pageAuto = false; // picked by hand, AutoPage marks its own after
     if (!model.HasPage(p)) return; // unpinned views can still open from tools and search
+    if(p!=page)model.primaryReorder=false;
+    model.textFocusSuspended=false;model.ResetTextEdit();
+    if(page==Model::kPgFind){cove::find_art::Reset();model.indexedFind.Cancel();model.coveFindLaunch.reset();findInteractionUntil=0;}
     model.CloseBt();
     model.CloseWifi();
     model.CloseSettings();
@@ -937,10 +988,16 @@ void Drawer::SetPage(int p) {
     model.CloseMixer();
     model.field = Model::kFieldNone;
     model.fieldEdit.clear();
+    if(page==Model::kPgLinks){cove::launch::art::Reset();model.CancelLaunchEdit();model.launchManaging=false;}
     findFocusRequested = p == Model::kPgFind;
     findDismissPending = false;
-    if (p == Model::kPgFind) { model.field = Model::kFieldCommand; model.coveResult = 0; model.coveFindSelection=-1; model.coveFindIds.clear(); model.coveFindUnavailable=false; if(model.coveMessage != L"float" && model.coveMessage != L"themes")model.coveMessage.clear(); }
+    if (p == Model::kPgFind) { model.findEdit={};model.field = Model::kFieldCommand; model.coveResult = 0; model.coveFindSelection=-1; model.coveFindIds.clear(); model.coveFindUnavailable=false;model.coveFindReplayPending=false; if(model.coveMessage != L"float" && model.coveMessage != L"themes")model.coveMessage.clear(); }
+    if(p==Model::kPgShelf&&(p!=page||model.shelfOpenSaved)){ShelfEnter(model,!model.shelfOpenSaved);model.shelfOpenSaved=false;}
     if (p == page) { Redraw(); return; }
+    if(page==Model::kPgHome&&model.nowNotes){
+        if(model.shelfField==Model::kShelfNote)model.CommitShelfNote();
+        model.nowNotes=false;model.nowRemoveNote=0;
+    }
     if(page==Model::kPgWidgets){model.CloseFace();model.faceSearch=false;} // commit local widget detail before leaving
     if (page == Model::kPgShelf) {
         model.shelfSuccessAt=model.shelfCancelAt=0;
@@ -980,9 +1037,11 @@ bool Drawer::Peek(const std::wstring& title, const std::wstring& detail, int ico
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     completion={};
+    toastDwell.Clear(); // only the actual Windows-toast call below starts this dwell
     peekLive = false, peekFile.clear(), peekShot.clear(), peekRec.clear(); // a download's pill says so after
     peekAct = kActNone, peekActHot = false, peekActR = {}; // a chip belongs to the pill it came with
     peekIcon = icon;
+    peekCompletionNotice=false;
     peekTitle = title;
     peekDetail = detail;
     peekCover = art, peekExe = exe;
@@ -1233,7 +1292,7 @@ void Drawer::BannerDown() {
     alarmBanner = alarmLook = true;
     alarmHot = 0;
     alarmSnoozeR = alarmDismissR = {};
-    KillTimer(hwnd, kHoverTimer);
+    KillTimer(hwnd, kHoverTimer);hoverIntent.Cancel();
     KillTimer(hwnd, kCloseTimer);
     KillTimer(hwnd, kReleaseTimer);
     KillTimer(hwnd, kPeekTimer);
@@ -1267,7 +1326,7 @@ void Drawer::StartDrag(float y) {
     dragVel = 0;
     spring.vel = 0; // finger takes over from spring
     KillTimer(hwnd, kCloseTimer);
-    KillTimer(hwnd, kHoverTimer); // the hover's pending open would fight the drag; armed stays, no re-arm until the mouse leaves
+    KillTimer(hwnd, kHoverTimer);hoverIntent.Cancel(); // the hover's pending open would fight the drag; armed stays, no re-arm until the mouse leaves
     Resize(Depth() + overshoot, true); // full size so drag isn't clipped
     Redraw();
 }
@@ -1399,12 +1458,75 @@ LRESULT CALLBACK Drawer::Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return self ? self->Handle(msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+bool Drawer::HeaderEngaged() const {
+    if(navFocusRequested)return true;
+    if(!input.down&&!input.released)return false;
+    if(ui.IsActive(Ui::Id("cv.h",2))||ui.IsActive(Ui::Id("cv.h",6)))return true;
+    for(int i=0;i<Model::kPageIds;++i)if(ui.IsActive(Ui::Id("cv.nav",i)))return true;
+    return false;
+}
+
+void Drawer::FindEdited() {
+    // Changing a selection or moving the caret must not cancel a worker,
+    // jump back to the top, or arm a different result.
+    model.indexedFind.Invalidate();
+    cove::find_art::Visible({},0,0,nullptr,0);
+    model.coveFindLaunch.reset();
+    model.coveResult=0;model.coveMessage.clear();model.coveFindSelection=-1;
+    model.coveFindIds.clear();model.coveFindUnavailable=false;model.coveFindReplayPending=false;
+}
+
+namespace {
+struct EditTarget {
+    std::wstring& text;
+    cove::FindEdit& edit;
+    size_t cap;
+    cove::text_entry::InputKind kind=cove::text_entry::InputKind::Text;
+};
+std::optional<EditTarget> CurrentEdit(Model& m){
+    using K=cove::text_entry::InputKind;
+    using M=Model;
+    if(m.setSearch)return EditTarget{m.setQuery,m.EditFor(M::kTextSettings),M::kSetQueryMax};
+    if(m.faceSearch)return EditTarget{m.faceQuery,m.EditFor(M::kTextWidgets),M::kFaceQueryMax};
+    if(m.faceKeys)return {};
+    if(m.passFocus)return EditTarget{m.passEdit,m.EditFor(M::kTextPass),63,K::Secret};
+    if(Entry::Get().focus)return EditTarget{Entry::Get().text,m.EditFor(M::kTextCode),Entry::kMax,K::SecretUnicode};
+    if(m.shelfField!=M::kShelfNone){
+        const bool collection=m.shelfField==M::kShelfCollection,note=m.shelfField==M::kShelfNote;
+        return EditTarget{collection||note?m.shelfEdit:m.shelfQuery,m.EditFor(collection||note?M::kTextShelfEdit:M::kTextShelfSearch),
+            collection?sys::shelfmeta::kCollectionNameMax:note?sys::Shelf::kNoteMax:80};
+    }
+    if(m.field!=M::kFieldNone){
+        const bool phrase=m.field==M::kFieldClipPhrase;
+        const size_t cap=m.field==M::kFieldLinkUrl?cove::launch::kMaxUrl:m.field==M::kFieldLinkName?cove::launch::kMaxName:
+            m.field==M::kFieldAlarmLabel?AlarmStore::kMaxLabelLen:phrase?21:M::kFieldMax;
+        return EditTarget{m.fieldEdit,m.field==M::kFieldCommand?m.findEdit:m.EditFor(m.field),cap,phrase?K::Phrase:K::Text};
+    }
+    if(m.nameFor>=0)return EditTarget{m.nameEdit,m.EditFor(M::kTextMixer),M::kNameMax};
+    if(m.cityFocus)return EditTarget{m.cityEdit,m.EditFor(M::kTextCity),kCityMax};
+    if(m.hexFocus)return EditTarget{m.hexEdit,m.EditFor(M::kTextHex),6,K::Hex};
+    return {};
+}
+}
 LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_MOUSEACTIVATE: {
         // OS activation is allowed only for an explicit press on a Find
         // control. This avoids foreground-lock refusal from a passive
         // WS_EX_NOACTIVATE drawer while preserving ordinary hover/clicks.
+        if(opened&&HIWORD(lp)==WM_LBUTTONDOWN&&tourStep<0&&!newsView){
+            POINT cursor{};
+            if(GetCursorPos(&cursor)&&ScreenToClient(hwnd,&cursor)){
+                const auto org=BodyOrg((std::clamp)(spring.value,0.0f,Depth()+overshoot));
+                const auto id=ui.HitAt({cursor.x/scale-org.x,cursor.y/scale-org.y});
+                if(ui.IsTextEntry(id)){
+                    const HWND from=GetForegroundWindow();
+                    if(from!=hwnd)typingFrom=from;
+                    model.textFocusSuspended=false;typing=false;
+                    return MA_ACTIVATE;
+                }
+            }
+        }
         if (opened && HIWORD(lp)==WM_LBUTTONDOWN && tourStep<0 &&
             !model.settingsOpen && !model.btOpen && !model.wifiOpen &&
             !model.calOpen && !model.mixerOpen && !newsView) {
@@ -1444,13 +1566,19 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (!opened && !islandLook && spring.value < 1) { // on the closed strip; the island handles its own hover
-            if(model.contextualIsland && LongOn(mon)){KillTimer(hwnd,kHoverTimer);armed=false;return 0;}
+            if(model.contextualIsland && LongOn(mon)){KillTimer(hwnd,kHoverTimer);hoverIntent.Cancel();armed=false;return 0;}
             if (cfg.hoverOpen && !armed) {
                 armed = true; // once per hover, even when nothing is going to open
                 islandNext = AppBelow(); // one check per hover, nothing polls
                 if (model.keyOnly || (islandNext && model.appKeyOnly)) return 0; // only the shortcut opens it: everywhere, or over an app
-                EnsureDev(); // warm up gpu during hover delay
-                SetTimer(hwnd, kHoverTimer, (UINT)model.HoverDwell(model.contextualIsland ? model.peekDelay : islandNext ? model.appHoverMs : cfg.hoverMs), nullptr); // open only if mouse lingers
+                const auto now=GetTickCount64();
+                const auto delay=static_cast<UINT>(model.HoverDwell(model.contextualIsland?model.peekDelay:islandNext?model.appHoverMs:cfg.hoverMs));
+                hoverIntent.Arm(now,delay,p.x,p.y);
+                SetTimer(hwnd,kHoverTimer,hoverIntent.Next(now),nullptr);
+            }else if(model.contextualIsland&&hoverIntent.Active()){
+                const auto now=GetTickCount64();
+                const auto delay=static_cast<UINT>(model.HoverDwell(model.peekDelay));
+                if(hoverIntent.Move(now,delay,p.x,p.y))SetTimer(hwnd,kHoverTimer,hoverIntent.Next(now),nullptr);
             }
             return 0;
         }
@@ -1468,13 +1596,13 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSELEAVE:
         tracking = false;
-        KillTimer(hwnd, kHoverTimer);
+        KillTimer(hwnd, kHoverTimer);hoverIntent.Cancel();
         armed = false;
         islandHot = false;
         alarmHot = 0;
         if (peekActHot) peekActHot = false, Redraw();
         input.mouse = {-1e6f, -1e6f}; // park offscreen to clear hover
-        if ((opened || island) && !dragging && GetCapture() != hwnd && !(opened && Pinned())) { // pinned: it stays open
+        if ((opened || island) && !dragging && GetCapture() != hwnd && !(opened && Pinned())&&!HoldingCompletedEdit()) { // pinned: it stays open
             bool pill = island && !opened;
             if (!(pill && Stays())) // always: the pill stays put
                 SetTimer(hwnd, kCloseTimer, pill ? model.IslandLingerMs((UINT)cfg.closeMs) : CloseDelay(), nullptr); // close after grace period, the pill can linger
@@ -1484,6 +1612,7 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_TIMER:
         KillTimer(hwnd, wp); // all timers are one-shot
+        if(wp==kCaretTimer){if(opened&&MainShown())Redraw();return 0;}
         if (wp == kMediaArtWaitTimer) { KillTimer(hwnd,kMediaArtWaitTimer);artGapTimer=0;SyncMusicTheme();Redraw();return 0; }
         if (wp == kShelfHandoffTimer) { DropLeave(); return 0; }
         if (wp == kShelfCaptureCueTimer) {
@@ -1568,20 +1697,36 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             OnFullTimer();
             return 0;
         }
-        if (wp == kDevTimer) { // try the device again: the frame picks up where it left off
-            needsFrame = true;
+        if (wp == kDevTimer) { // retry only while the drawer still has pixels to display
+            if (cove::idle_render::RetryDrawerDevice(MainShown() || spring.value!=spring.target || winH>kStrip)) needsFrame = true;
             return 0;
         }
         if (wp == kHoverTimer) {
-            armed = false;
-            if (dragging || alarmBanner || GetCapture() == hwnd) {} // a press on the strip or active alarm holds priority
-            else if (!MouseIn() || (model.contextualIsland && LongOn(mon))) ReleaseLater();
-            else if (model.contextualIsland || islandNext) ShowIsland(); // one compact entry point
+            if(!hoverIntent.Active())return 0;
+            if(dragging||alarmBanner||GetCapture()==hwnd||!MouseIn()||(model.contextualIsland&&LongOn(mon))){
+                hoverIntent.Cancel();armed=false;ReleaseLater();return 0;
+            }
+            auto now=GetTickCount64();
+            if(hoverIntent.ShouldWarm(now)){
+                hoverIntent.warmed=true;EnsureDev();now=GetTickCount64();
+            }
+            if(!hoverIntent.Ready(now)){
+                SetTimer(hwnd,kHoverTimer,hoverIntent.Next(now),nullptr);return 0;
+            }
+            hoverIntent.Cancel();armed=false;
+            if(model.contextualIsland||islandNext)ShowIsland();
             else Open();
         } else if (wp == kCloseTimer) {
+            if(launchIconDialog)return 0;
+            // KillTimer cannot retract a WM_TIMER that was already posted.
+            if(opened&&(MouseIn()||HoldingCompletedEdit())){KillTimer(hwnd,kCloseTimer);return 0;}
             const ULONGLONG now = GetTickCount64();
             if (opened && model.contextualIsland && now < layoutGraceUntil && !MouseIn()) {
                 SetTimer(hwnd,kCloseTimer,(UINT)(layoutGraceUntil-now),nullptr);
+                return 0;
+            }
+            if(opened&&page==Model::kPgFind&&now<findInteractionUntil&&!MouseIn()){
+                SetTimer(hwnd,kCloseTimer,static_cast<UINT>(findInteractionUntil-now),nullptr);
                 return 0;
             }
             // A failed foreground acquisition must not strand Find open.
@@ -1593,7 +1738,9 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         } else if (wp == kTrimTimer) {
             if (island && !opened && !peeking && !alarmBanner && !dragging && !(devWide && RenewDev()) && trimOwed) trimOwed = false, gfx::GiveBack(); // a resting pill, only its bars move: idle pages go back; after the panel, a fresh device too. d2d's caches stay: cleared under live brushes, the media page's glows came back flat
         } else if (wp == kReleaseTimer) {
-            if (!opened && !peeking && !alarmBanner && spring.value <= 0) FreeDev(); // free gpu after idle
+            if (!opened && !peeking && !alarmBanner && spring.value <= 0) {
+                if (ctx || d3d) FreeDev(); // do not trim an already released device/heap again
+            }
             else if (!opened && !peeking && !alarmBanner && !dragging && !(devWide && RenewDev())) TrimDev(); // the pill keeps drawing on a fresh device; if one can't be made, the old one just drops its caches
         } else if (wp == kForcedTimer) {
             if (forcedUp && hidden && !opened && !peeking && spring.value <= 0.02f) { // the game's pill has gone up: the game has its screen back
@@ -1606,6 +1753,10 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
                 forcedUp = false;
             }
         } else if (wp == kPeekTimer) {
+            if(peeking&&toastDwell.Active()){
+                const auto remaining=toastDwell.Remaining(GetTickCount64());
+                if(remaining){SetTimer(hwnd,kPeekTimer,remaining,nullptr);return 0;}
+            }
             if (peeking) Close();
             if (forcedUp) SetTimer(hwnd, kForcedTimer, kForcedCheckMs, nullptr);
             if (model.notifyWatch.More()) PostMessageW(hwnd, WM_APP_NOTIFY, 0, 0); // next in line
@@ -1675,6 +1826,8 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         D2D1_POINT_2F p = ToDip(lp);
         if (!opened && spring.value < 1 && model.appKeyOnly && AppBelow()) return 0; // over an app with shortcut only: the bare strip opens nothing
+        if(opened&&page==Model::kPgFind)findInteractionUntil=GetTickCount64()+cove::kFindInteractionGraceMs;
+        if(opened)KillTimer(hwnd,kCloseTimer);
         SetCapture(hwnd); // keep getting moves outside window while held
         if (!opened && spring.value < 1) {
             StartDrag(DepthOf(p)); // pull out from the strip
@@ -1697,12 +1850,11 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (!input.down) return 0; // stray mouse-up after capture cancellation
-        input.mouse = ToDip(lp);
-        input.released = true;
-        input.down = false;
+        if(opened&&page==Model::kPgFind)findInteractionUntil=GetTickCount64()+cove::kFindInteractionGraceMs;
+        QueueRelease(ToDip(lp));
         ReleaseCapture();
         Redraw();
-        if (!MouseIn() && opened && !Pinned()) SetTimer(hwnd, kCloseTimer, CloseDelay(), nullptr); // released outside, leave was suppressed by capture
+        if (!MouseIn() && opened && !Pinned() && !HoldingCompletedEdit()) SetTimer(hwnd, kCloseTimer, CloseDelay(), nullptr); // released outside, leave was suppressed by capture
         return 0;
     case WM_CANCELMODE:
     case WM_CAPTURECHANGED:
@@ -1726,6 +1878,16 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         ScreenToClient(hwnd, &sp);
         D2D1_POINT_2F p = {sp.x / scale, sp.y / scale};
         D2D1_POINT_2F org = BodyOrg((std::clamp)(spring.value, 0.0f, Depth() + overshoot));
+        const bool findPage=opened&&page==Model::kPgFind;
+        const auto findWheel=cove::RouteFindWheel(findPage,msg==WM_MOUSEHWHEEL,findPage&&MouseIn());
+        if(findWheel!=cove::FindWheelRoute::Ordinary){
+            if(findWheel==cove::FindWheelRoute::Scroll){
+                input.mouse=p;input.wheel+=notches;
+                findInteractionUntil=GetTickCount64()+cove::kFindInteractionGraceMs;
+                KillTimer(hwnd,kCloseTimer);Redraw();
+            }
+            return 0; // never switch tabs on a Find scroll or touchpad swipe
+        }
         bool rail = opened && Inside(RailBox(), {p.x - org.x, p.y - org.y}); // the rail as the frame draws it, any edge or layout
         if (msg == WM_MOUSEHWHEEL && opened && !rail) return 0; // a sideways swipe means pages only over the rail
         if (msg == WM_MOUSEHWHEEL && !opened && (island || peeking)) { // flicked sideways: a notice is put away, the pill steps aside
@@ -1945,8 +2107,10 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_APP_BRIGHT:
-        model.OnBright(wp);
-        Redraw();
+        if(model.OnBright(wp,lp))Redraw(); // no stale readback or identical-value repaint
+        return 0;
+    case WM_APP_INDEXEDFIND:
+        if(opened&&page==Model::kPgFind)Redraw();
         return 0;
     case WM_APP_WEATHER:
         model.OnWx();
@@ -2002,12 +2166,28 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_APP_NOTIFY: { // a windows notification arrived and pills are on, ours or handed over by halobar
         sys::Toast toast;
-        if (peeking || alarmBanner) return 0; // one is showing: the rest wait their turn
-        if (opened || model.quiet || hidden) { // open panel: don't interrupt; do not disturb or a game: dropped, all of them, never shown stale later
+        if (opened || model.quiet || hidden) { // open panel, do not disturb or a game: never show stale notifications
             while (model.notifyWatch.Pop(toast)) {}
             return 0;
         }
-        if (model.notifyWatch.Pop(toast)) Peek(toast.title.empty() ? toast.app : toast.title, toast.body.empty() ? toast.app : toast.body, glyph::Sparkle);
+        if(alarmBanner)return 0;
+        if(peeking){
+            // A new toast has arrived during an already-visible Windows toast.
+            // Keep a readable dwell, but do not make it wait out the previous
+            // six-second deadline. Non-toast notices keep their own timing.
+            if(model.notifyWatch.More()){
+                const auto sooner=toastDwell.Expedite(GetTickCount64());
+                if(sooner)SetTimer(hwnd,kPeekTimer,sooner,nullptr);
+            }
+            return 0;
+        }
+        if (model.notifyWatch.Pop(toast)) {
+            const auto words = sys::notice::Format(toast.app, toast.title, toast.body);
+            if(Peek(words.heading,words.detail,glyph::Bell)){
+                const auto hold=toastDwell.Begin(GetTickCount64(),model.notifyWatch.More());
+                SetTimer(hwnd,kPeekTimer,hold,nullptr);
+            }
+        }
         return 0;
     }
     case WM_APP_SHARE:
@@ -2041,151 +2221,62 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_CAPKEY: CapKey(wp, lp); return 0;
     case WM_CHAR: // only reaches us while a field holds the keyboard
         typedAt = Seconds();
-        if (model.setSearch) { // settings' search
-            wchar_t ch = (wchar_t)wp;
-            constexpr wchar_t kCtrlBack = 0x7F;
-            if (ch == VK_ESCAPE) {
-                if (model.setQuery.empty()) model.setSearch = false;
-                else model.setQuery.clear();
-            } else if (ch == VK_RETURN) {
-                model.setPick = !model.setQuery.empty();
-            } else if (ch == VK_BACK) {
-                if (!model.setQuery.empty()) model.setQuery.pop_back();
-            } else if (ch == kCtrlBack) { // the last word
-                while (!model.setQuery.empty() && model.setQuery.back() == L' ') model.setQuery.pop_back();
-                while (!model.setQuery.empty() && model.setQuery.back() != L' ') model.setQuery.pop_back();
-            } else if (ch >= 32 && model.setQuery.size() < Model::kSetQueryMax) {
-                model.setQuery += ch;
+        if(model.textFocusSuspended)return 0;
+        if(auto fieldTarget=CurrentEdit(model)){
+            const wchar_t ch=static_cast<wchar_t>(wp);
+            auto& e=fieldTarget->edit;auto& value=fieldTarget->text;
+            if(model.setSearch&&ch==VK_RETURN)model.setPick=!value.empty();
+            else if((model.setSearch||model.faceSearch)&&ch==VK_ESCAPE){
+                if(value.empty()){if(model.setSearch)model.setSearch=false;else model.faceSearch=false;}
+                else{value.clear();e={};}
+            }else if(model.shelfField!=Model::kShelfNone&&ch==26&&model.shelfField!=Model::kShelfCollection){
+                model.shelf.AskUndo();
+            }else{
+                auto read=[&]{
+                    auto input=sys::ClipText();
+                    if(fieldTarget->kind==cove::text_entry::InputKind::Hex){
+                        int rgb=0;
+                        if(Model::ParseHex(input,rgb)){wchar_t buf[8];swprintf_s(buf,L"%06X",rgb);input=buf;e.All(value);}
+                        else input.clear();
+                    }
+                    return input;
+                };
+                const bool changed=cove::text_entry::Character(e,value,ch,fieldTarget->cap,fieldTarget->kind,read,[](const auto& selected){return sys::CopyText(selected);});
+                if(changed&&model.field==Model::kFieldCommand)FindEdited();
+                if(model.passFocus)model.passWrong=false;
             }
-            Redraw();
-            return 0;
+            Redraw();return 0;
         }
-        if (model.faceSearch) { // the widget gallery's search
-            wchar_t ch = (wchar_t)wp;
-            if (ch == VK_ESCAPE) {
-                if (model.faceQuery.empty()) model.faceSearch = false;
-                else model.faceQuery.clear();
-            } else if (ch == VK_BACK) {
-                if (!model.faceQuery.empty()) model.faceQuery.pop_back();
-            } else if (ch >= 32 && model.faceQuery.size() < Model::kFaceQueryMax) {
-                model.faceQuery += ch;
-            }
-            Redraw();
-            return 0;
-        }
-        if (model.faceKeys) {
-            if (!faces::Char(model.facePanel, (wchar_t)wp) && wp == VK_ESCAPE) model.CloseFace();
-            Redraw();
-            return 0;
-        }
-        if (model.passFocus) {
-            wchar_t ch = (wchar_t)wp;
-            if (ch == 22) { // ctrl+v, first line only, appended in place
-                std::wstring clip = sys::ClipText();
-                for (wchar_t c : clip) {
-                    if (c == L'\r' || c == L'\n') break;
-                    if (c >= 32 && c < 127 && model.passEdit.size() < 63) model.passEdit += c;
-                }
-                SecureZeroMemory(clip.data(), clip.size() * sizeof(wchar_t));
-            } else if (ch == 8) {
-                if (!model.passEdit.empty()) model.passEdit.back() = 0, model.passEdit.pop_back();
-            } else if (ch >= 32 && ch < 127 && model.passEdit.size() < 63) { // wpa passphrases are printable ascii, 63 at most
-                model.passEdit += ch;
-            }
-            model.passWrong = false;
-            Redraw();
-            return 0;
-        }
-        if (Entry::Get().focus) {
-            Entry::Get().Type((wchar_t)wp);
-            Redraw();
-            return 0;
-        }
-        if (model.shelfField != Model::kShelfNone) {
-            ShelfKey(wp);
-            Redraw();
-            return 0;
-        }
-        if (model.field != Model::kFieldNone) { // a to-do, server, or alarm label being typed
-            wchar_t ch = (wchar_t)wp;
-            if (model.field == Model::kFieldCommand && ch != VK_RETURN) {
-                model.coveResult=0;model.coveMessage.clear();model.coveFindSelection=-1;
-                model.coveFindIds.clear();model.coveFindUnavailable=false;
-            }
-            constexpr size_t kPhraseLen = 21; // two short words after astra
-            bool phrase = model.field == Model::kFieldClipPhrase;
-            size_t maxLen = model.field == Model::kFieldAlarmLabel ? AlarmStore::kMaxLabelLen : phrase ? kPhraseLen : Model::kFieldMax;
-            if (phrase && ch >= 32 && ch != 127 && !iswalpha(ch) && ch != L' ' && ch != L'\'') return 0; // words only: what can be said
-            if (ch == 22) { // ctrl+v, the first line
-                for (wchar_t c : sys::ClipText()) {
-                    if (c == L'\r' || c == L'\n') break;
-                    if (c >= 32 && model.fieldEdit.size() < maxLen) model.fieldEdit += c;
-                }
-            } else if (ch == 1 && (model.field==Model::kFieldCommand || model.field==Model::kFieldTimer || model.field==Model::kFieldQuickTimer || model.field==Model::kFieldQuickFocus || model.field==Model::kFieldFocusBreak)) {
-                model.fieldEdit.clear(); // Ctrl+A replaces the query or duration; no hidden selection state
-            } else if (ch == 8) {
-                if (!model.fieldEdit.empty()) model.fieldEdit.pop_back();
-            } else if (ch >= 32 && ch != 127 && model.fieldEdit.size() < maxLen) {
-                model.fieldEdit += ch;
-            }
-            Redraw();
-            return 0;
-        }
-        if (model.nameFor >= 0) { // a mixer group's name
-            wchar_t ch = (wchar_t)wp;
-            if (ch == 8) {
-                if (!model.nameEdit.empty()) model.nameEdit.pop_back();
-            } else if (ch >= 32 && ch != 127 && model.nameEdit.size() < Model::kNameMax) {
-                model.nameEdit += ch;
-            }
-            Redraw();
-            return 0;
-        }
-        if (model.cityFocus) {
-            wchar_t ch = (wchar_t)wp;
-            if (ch == 22) { // ctrl+v, the first line
-                for (wchar_t c : sys::ClipText()) {
-                    if (c == L'\r' || c == L'\n') break;
-                    if (c >= 32 && model.cityEdit.size() < kCityMax) model.cityEdit += c;
-                }
-            } else if (ch == 8) {
-                if (!model.cityEdit.empty()) model.cityEdit.pop_back();
-            } else if (ch >= 32 && ch != 127 && model.cityEdit.size() < kCityMax) {
-                model.cityEdit += ch;
-            }
-            Redraw();
-            return 0;
-        }
-        if (model.hexFocus) {
-            wchar_t ch = (wchar_t)wp;
-            if (ch == 22) { // ctrl+v
-                int rgb = 0;
-                if (Model::ParseHex(sys::ClipText(), rgb)) {
-                    wchar_t buf[8];
-                    swprintf_s(buf, L"%06X", rgb);
-                    model.hexEdit = buf;
-                }
-            } else if (ch == 8) {
-                if (!model.hexEdit.empty()) model.hexEdit.pop_back();
-            } else if (iswxdigit(ch) && model.hexEdit.size() < 6) {
-                model.hexEdit += (wchar_t)towupper(ch);
-            }
-            Redraw();
-            return 0;
-        }
+        if(model.faceKeys){if(!faces::Char(model.facePanel,static_cast<wchar_t>(wp))&&wp==VK_ESCAPE)model.CloseFace();Redraw();return 0;}
+        if(Entry::Get().focus){Entry::Get().Type(static_cast<wchar_t>(wp));Redraw();return 0;}
         break;
     case WM_ACTIVATE: {
+        if(launchIconDialog)return 0; // the owner-modal picker is part of the active edit
         // Find's edit state is not proof of keyboard ownership. An external
         // activation (including a null next window when switching desktops)
         // releases it even if the cursor remains inside the expanding drawer.
         HWND next=reinterpret_cast<HWND>(lp);
         const bool internal=next&&(next==hwnd||GetAncestor(next,GA_ROOTOWNER)==hwnd);
+        if(LOWORD(wp)==WA_INACTIVE&&!internal)completedEditHold=false;
+        if(LOWORD(wp)==WA_INACTIVE&&!internal&&opened&&CurrentEdit(model)&&model.field!=Model::kFieldCommand){
+            model.textFocusSuspended=true;model.textEdit.pending=0;model.passShow=false;
+            typing=false;typingFrom=nullptr;keys=false;ui.Unfocus();
+            Redraw();return 0;
+        }
+        if(LOWORD(wp)==WA_INACTIVE&&!internal&&opened&&HeaderEngaged()&&MouseIn()){
+            KillTimer(hwnd,kCloseTimer);Redraw();return 0;
+        }
+        if(LOWORD(wp)==WA_INACTIVE&&!internal&&opened&&page==Model::kPgFind&&
+           cove::FindInteractionProtected(model.coveFindLaunching,GetCapture()==hwnd||input.down,MouseIn(),GetTickCount64(),findInteractionUntil)){
+            KillTimer(hwnd,kCloseTimer);Redraw();return 0;
+        }
         if(LOWORD(wp)==WA_INACTIVE&&!internal&&opened&&page==Model::kPgFind&&
            model.field==Model::kFieldCommand&&!dragging&&!dragSelf&&!shelfDragActive&&tourStep<0&&
            !model.settingsOpen&&!model.calOpen&&!model.btOpen&&!model.wifiOpen&&!model.mixerOpen&&
            !Entry::Get().focus&&!StagePrefs::Get().capture&&!model.clipKeyWhich){
             findFocusRequested=false;
             model.field=Model::kFieldNone; // retain query on pinned drawer, but not a caret
+            model.findEdit.pending=0;
             typing=false;typingFrom=nullptr;keys=false;
             ui.Unfocus();
             if (!Pinned()) {
@@ -2248,6 +2339,17 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             Redraw();
             return 0;
         }
+        if(opened&&model.primaryReorder){
+            if(wp==VK_ESCAPE){model.primaryReorder=false;ui.Unfocus();Redraw();return 0;}
+            if((wp==VK_LEFT||wp==VK_RIGHT||wp==VK_UP||wp==VK_DOWN)&&GetKeyState(VK_CONTROL)<0){
+                for(int id:model.pages)if(ui.Focused()==Ui::Id("cv.nav",id)){
+                    auto order=model.pages;const int from=model.SlotOf(id);
+                    const int delta=(wp==VK_LEFT||wp==VK_UP)?-1:1;
+                    if(cove::primary_nav::Move(order,from,from+delta))model.SetPages(order);
+                    ui.FocusOn(Ui::Id("cv.nav",id));Redraw();return 0;
+                }
+            }
+        }
         if (wp == VK_ESCAPE && tourStep >= 0) { TourEnd(); Redraw(); return 0; }
         if (wp == VK_ESCAPE && model.settingsThemes) { model.EndAppearancePreview(false); Redraw(); return 0; }
         if(wp==VK_ESCAPE && opened && page==Model::kPgScenes&&model.sceneTriggerOpen){
@@ -2257,8 +2359,18 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             if(GetCapture()==hwnd)ReleaseCapture();
             Redraw();return 0;
         }
+        if(model.textFocusSuspended&&CurrentEdit(model))return 0;
         if(opened&&page==Model::kPgShelf&&!Entry::Get().focus&&ShelfSearchKey(model,wp)){
             SyncTyping();Redraw();return 0;
+        }
+        if((wp==VK_UP||wp==VK_DOWN)&&LaunchOrderKey(wp,GetKeyState(VK_CONTROL)<0,GetKeyState(VK_MENU)<0||
+            GetKeyState(VK_LWIN)<0||GetKeyState(VK_RWIN)<0,GetKeyState(VK_SHIFT)<0,(lp&(1ll<<30))!=0))return 0;
+        if(wp==VK_ESCAPE&&opened&&page==Model::kPgLinks&&model.launchManaging&&!model.launchEditing&&
+           !model.Typing()&&!model.settingsOpen&&!Entry::Get().focus){
+            if(model.launchDrag.Pending())ui.Forget();
+            model.launchDrag.Reset();
+            model.launchManaging=false;model.launchSaveFailed=false;
+            ui.FocusOn(Ui::Id("launch.manage"));Redraw();return 0;
         }
         if (keys && !model.Typing() && !Entry::Get().focus) { // a panel opened from the shortcut: move with the keys
             if (wp == 'K' && (GetKeyState(VK_CONTROL) & 0x8000)) { SetPage(Model::kPgFind); return 0; }
@@ -2275,6 +2387,17 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             else if (wp >= '1' && wp < '1' + (WPARAM)model.pages.size()) SetPage(model.PageAt((int)(wp - '1')));
             Redraw();
             return 0;
+        }
+        if(auto fieldTarget=CurrentEdit(model)){
+            const bool shift=GetKeyState(VK_SHIFT)<0,ctrl=GetKeyState(VK_CONTROL)<0;
+            bool changed=false,handled=true;
+            if(wp==VK_LEFT||wp==VK_RIGHT)fieldTarget->edit.Move(fieldTarget->text,wp==VK_RIGHT,shift,ctrl);
+            else if(wp==VK_HOME||wp==VK_END)fieldTarget->edit.Set(fieldTarget->text,wp==VK_HOME?0:fieldTarget->text.size(),shift);
+            else if(wp==VK_DELETE){
+                if(fieldTarget->kind==cove::text_entry::InputKind::Secret||fieldTarget->kind==cove::text_entry::InputKind::SecretUnicode)changed=cove::text_entry::EraseSecret(fieldTarget->edit,fieldTarget->text,true,ctrl,fieldTarget->cap);
+                else changed=fieldTarget->edit.Erase(fieldTarget->text,true,ctrl);
+            }else handled=false;
+            if(handled){if(changed&&model.field==Model::kFieldCommand)FindEdited();Redraw();return 0;}
         }
         if (model.passFocus) {
             if (wp == VK_RETURN) {
@@ -2321,17 +2444,27 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             if (model.field == Model::kFieldCommand) {
                 if (wp == VK_RETURN) cove::Submit(model);
                 else if (wp == VK_ESCAPE) SetPage(prevPage == Model::kPgFind ? Model::kPgHome : prevPage);
-                else if(wp==VK_DOWN||wp==VK_UP||(model.coveResultCols>1&&(wp==VK_RIGHT||wp==VK_LEFT))){
-                    // An explicit navigation may arm a new result after an old
-                    // one disappeared; merely repainting cannot arm it.
-                    if(model.coveFindUnavailable){model.coveFindUnavailable=false;model.coveMessage.clear();}
-                    if(wp==VK_DOWN)model.coveResult+=model.coveResultCols;
-                    else if(wp==VK_UP)model.coveResult=(std::max)(0,model.coveResult-model.coveResultCols);
-                    else if(wp==VK_RIGHT)++model.coveResult;
-                    else model.coveResult=(std::max)(0,model.coveResult-1);
+                else {
+                    auto& edit=model.findEdit;
+                    const bool shift=GetKeyState(VK_SHIFT)<0,ctrl=GetKeyState(VK_CONTROL)<0;
+                    if(wp==VK_LEFT||wp==VK_RIGHT)edit.Move(model.fieldEdit,wp==VK_RIGHT,shift,ctrl);
+                    else if(wp==VK_HOME||wp==VK_END)edit.Set(model.fieldEdit,wp==VK_HOME?0:model.fieldEdit.size(),shift);
+                    else if(wp==VK_DELETE){
+                        if(edit.Erase(model.fieldEdit,true,ctrl))FindEdited();
+                    }else if(wp==VK_DOWN||wp==VK_UP||wp==VK_TAB){
+                        // Up/down move by row. Tab/Shift+Tab still reach both
+                        // columns while horizontal arrows belong to the field.
+                        if(model.coveFindUnavailable){model.coveFindUnavailable=false;model.coveMessage.clear();}
+                        model.coveFindNavigated=true;
+                        const int delta=wp==VK_TAB?(shift?-1:1):wp==VK_DOWN?model.coveResultCols:-model.coveResultCols;
+                        model.coveResult=(std::max)(0,model.coveResult+delta);
+                    }
                 }
             } else if (wp == VK_RETURN) model.CommitField();
-            else if (wp == VK_ESCAPE) model.field = Model::kFieldNone, model.fieldEdit.clear();
+            else if (wp == VK_ESCAPE) {
+                if(model.field==Model::kFieldLinkName||model.field==Model::kFieldLinkUrl)model.CancelLaunchEdit();
+                else model.field = Model::kFieldNone, model.fieldEdit.clear();
+            }
             Redraw();
             return 0;
         }
@@ -2528,7 +2661,7 @@ void Drawer::Frame() {
     // Shell/COM and the window system can dispatch input while a frame is
     // active. Never start another draw over a live Canvas/device context.
     if (frameActive) { frameAgain = true; return; }
-    frameActive = true;
+    frameActive = true;findFrameCommitted=false;
     FrameBody();
     // Keep the gate held while dismissing: focus callbacks may reenter.
     if (findDismissPending) {
@@ -2602,6 +2735,101 @@ void Drawer::Frame() {
         if(verification::Active())++verification::deferredSettingsLaunches;
         else sys::OpenUri(uri.c_str());
     }
+    if(!pendingWebUri.empty()){
+        auto uri=std::move(pendingWebUri);pendingWebUri.clear();
+        if(!verification::Active()&&cove::launch::ValidUrl(uri))sys::OpenUri(uri.c_str());
+    }
+    if(model.performanceAction&&!launchIconDialog){
+        const int action=model.performanceAction;model.performanceAction=0;
+        if(!verification::Active()){
+            if(action==1)cove::PerformanceManager(model,hwnd,action);
+            else if(action==2&&opened&&page==Model::kPgSystem){
+                launchIconDialog=true;KillTimer(hwnd,kCloseTimer);
+                cove::PerformanceManager(model,hwnd,action);
+                launchIconDialog=false;Redraw();
+            }
+        }
+    }
+    if(model.launchIconPickRequested&&!launchIconDialog){
+        model.launchIconPickRequested=false;
+        if(opened&&page==Model::kPgLinks&&model.launchEditing&&!verification::Active()){
+            // The picker is modal and can pump messages. Never open it in the
+            // render call, and never apply its result to a different draft.
+            const auto session=model.launchEditSession;
+            launchIconDialog=true;KillTimer(hwnd,kCloseTimer);
+            const auto picked=cove::launch::art::Choose(hwnd,gfx::Wic());
+            launchIconDialog=false;
+            if(opened&&page==Model::kPgLinks&&model.launchEditing&&session==model.launchEditSession){
+                if(picked.status==cove::launch::art::PickStatus::Selected){
+                    model.launchDraft.icon=picked.token;model.launchIconError=false;
+                }else if(picked.status==cove::launch::art::PickStatus::Invalid)model.launchIconError=true;
+                Redraw();
+            }
+        }
+    }
+    if(findFrameCommitted)DispatchFindLaunch();
+    else if(model.coveFindLaunch)Redraw();
+}
+
+bool Drawer::LaunchOrderKey(WPARAM key,bool ctrl,bool alt,bool shift,bool repeat){
+    if(!opened||page!=Model::kPgLinks||!model.launchManaging||model.launchEditing||
+       model.Typing()||Entry::Get().focus||model.settingsOpen||model.btOpen||model.wifiOpen||
+       model.calOpen||model.mixerOpen||stage||studio||newsView||!ctrl||alt||shift||(key!=VK_UP&&key!=VK_DOWN))return false;
+    // Ctrl+Up/Down is exclusive to editor management and never fires a tile.
+    // Ignore autorepeat and an active mouse drag: exactly one save per deliberate keypress.
+    if(!repeat&&!model.launchDrag.Pending()){
+        if(model.MoveLaunchSelection(key==VK_UP?-1:1))ui.FocusOn(Ui::Id("launch.tile",model.launchSelected));
+        Redraw();
+    }
+    return true;
+}
+
+void Drawer::DispatchFindLaunch(){
+    if(frameActive||!findFrameCommitted||model.coveFindLaunching||!model.coveFindLaunch)return;
+    auto request=std::move(*model.coveFindLaunch);model.coveFindLaunch.reset();
+    const auto same=[&]{return IsWindow(hwnd)&&opened&&page==Model::kPgFind&&model.pageVisit==request.visit&&model.fieldEdit==request.query&&
+        !stage&&!studio&&!newsView&&!model.settingsOpen&&!model.btOpen&&!model.wifiOpen&&!model.calOpen&&!model.mixerOpen;};
+    if(!same())return;
+    if(std::find(model.coveFindIds.begin(),model.coveFindIds.end(),request.id)==model.coveFindIds.end())return;
+    const bool website=request.hit.target==cove::indexed::Target::Website;
+    if(website){
+        const auto* link=cove::ranking::ResolveWebsite(model.coveFindWebIdentities,model.launchLinks,request.id);
+        if(!link||link->url!=request.hit.path||link->name!=request.hit.name)return;
+    }else{
+        const auto files=model.indexedFind.Snapshot(request.query);
+        if(!files||files->status!=cove::indexed::Status::Ready)return;
+        // Late shell results may change rank. Require the complete identity.
+        const auto& hits=files->hits;
+        const auto found=std::find_if(hits.begin(),hits.end(),[&](const auto& hit){
+            return hit.path==request.hit.path&&hit.target==request.hit.target&&hit.nativeItem==request.hit.nativeItem;
+        });
+        if(found==hits.end()||cove::indexed::kFirstId+(found->row<0?static_cast<int>(found-hits.begin()):found->row)!=request.id)return;
+    }
+    // ShellExecute can pump messages (e.g. WA_INACTIVE or a missing association).
+    // Consume the intent before calling, suppress reentrant Find dismissal,
+    // and never pass a possibly destroyed owner HWND to the shell.
+    model.coveFindLaunching=true;
+    bool ok=false;
+    if(verification::Active()){++verification::deferredFindLaunches;ok=verification::deferredFindLaunchSuccess;}
+    else ok=website?reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",request.hit.path.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32:cove::indexed::Open(nullptr,request.hit);
+    if(same()){
+        if(ok){
+            using HS=cove::find_history::Source;
+            const auto source=website?HS::Website:request.hit.target==cove::indexed::Target::Setting?HS::Setting:
+                request.hit.application?HS::App:HS::File;
+            model.coveFindHistory.Record(request.query,request.hit.name,source);
+            if(!Pinned())Close();
+            else{
+                model.coveMessage=L"Opened";
+                model.field=Model::kFieldNone;
+                findFocusRequested=false;
+                if(keys&&GetForegroundWindow()==hwnd&&keysFrom&&IsWindow(keysFrom))SetForegroundWindow(keysFrom);
+                keys=false;SyncTyping();
+            }
+        }else model.coveMessage=website?L"Could not open this shortcut. Try again or choose another result.":L"Could not open this file. Try again or choose another result.";
+        Redraw();
+    }
+    model.coveFindLaunching=false;
 }
 
 void Drawer::FrameBody() {
@@ -2851,6 +3079,7 @@ void Drawer::FrameBody() {
         if(opened && model.contextualIsland) SavePageFrame();
     }
     if (hear) access.Publish(ui, *canvas, scale, {0, 0}, opened);
+    const bool movedAfterRelease=input.released&&(input.mouse.x!=releasePoint.x||input.mouse.y!=releasePoint.y);
     input.pressed = input.released = input.rclick = false;
     input.wheel = 0;
     if (FAILED(hr)) { // device lost, or a frame that failed some other way: rebuild next frame, never keep showing a broken one
@@ -2876,7 +3105,10 @@ void Drawer::FrameBody() {
     // or within header drawing. Do not lose its Redraw request when Instant
     // leaves pageT==1 and the animation governor would otherwise go idle.
     const bool navigationPending=opened&&(page!=pageAtFrameStart||page!=pageDrawn);
-    bool fast = moving || dragging || uiBusy || themes || pageT < 1 || recentKey || navigationPending; // anything actively animating
+    // Find has a steady caret. Each edit and worker publication requests
+    // its own frame; retain the low present interval without a 400 ms spin.
+    const bool typingMotion=cove::idle_render::TypingContinues(recentKey,page==Model::kPgFind&&model.field==Model::kFieldCommand);
+    bool fast = moving || dragging || uiBusy || themes || pageT < 1 || typingMotion || navigationPending || movedAfterRelease;
     if (cfg.perfLog) {
         int why = moving ? 0 : dragging ? 1 : uiBusy ? 2 : (themes || pageT < 1) ? 3 : ambient ? 4 : 5;
         ++perfWhy[why];
@@ -2907,15 +3139,30 @@ void Drawer::FrameBody() {
     if(verification::perf&&SUCCEEDED(hr)){
         verification::drawerSubmitMs=(Seconds()-submitStart)*1000;
         ++verification::drawerFrames;
+        if(verification::WarmMeasured()){
+            ++verification::warmDrawerFrames;
+            if(!MainShown())++verification::warmHiddenDrawerFrames;
+            if(fast)++verification::warmDrawerFast;
+            else if(ambient||orb)++verification::warmDrawerAmbient;
+            else ++verification::warmDrawerStill;
+        }
     }
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) { // driver reset / gpu switch
         FreeDev();
         needsFrame = true;
         return;
     }
+    findFrameCommitted=SUCCEEDED(hr);
     // Only a completed frame owns the pixels and the corresponding hit region.
     if(dodgeReturning&&SUCCEEDED(hr)){dodgeReturning=false;Resize(wantH,false);}
-    needsFrame = fast || ((ambient || orb) && h > 0.5f && !Unseen()); // otherwise go idle until next input; locked or dark: ambient motion waits too
+    // The final transparent frame is already committed above. Once fully
+    // retracted, a stale page/reveal or palette transition must not keep a
+    // second GPU presenter active behind the independent compact island.
+    const bool visibleOrSettling=MainShown() || spring.value!=spring.target || (spring.target<=0 && winH>kStrip && moving);
+    needsFrame = cove::idle_render::DrawerContinues(visibleOrSettling,fast,(ambient||orb)&&h>.5f,!Unseen());
+    if(!visibleOrSettling) KillTimer(hwnd,kDevTimer);
+    if(opened&&MainShown()&&ui.CaretWakeMs())SetTimer(hwnd,kCaretTimer,ui.CaretWakeMs(),nullptr);
+    else KillTimer(hwnd,kCaretTimer);
     lastAmbient = ambient && needsFrame;
     if (pillCached && islandLook && pillKey != trimKey) { // a new resting pill: tidy up once it has settled
         trimKey = pillKey;

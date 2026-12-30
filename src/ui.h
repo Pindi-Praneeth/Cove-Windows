@@ -7,6 +7,7 @@
 
 #include "gfx.h"
 #include "theme.h"
+#include "icon_motion.h"
 
 struct Input {
     D2D1_POINT_2F mouse = {-1e6f, -1e6f}; // far offscreen = no hover
@@ -33,6 +34,7 @@ public:
         bool on = false, stop = true;
         float value = 0;
         std::wstring name, valueText; // only with a reader here
+        bool textEntry=false;
     };
 
     // the keyboard, and a screen reader pressing on its behalf
@@ -50,7 +52,16 @@ public:
     bool Keyed() const { return keyboard || listening || focus != 0 || fire != 0 || setId != 0; } // the keyboard or a reader works here: controls out of the mouse's reach still answer
     bool KeyMove(uint32_t id, float& value, float step); // this slider's share of the keyboard this frame; true when value changed
     void Mark(Role role, bool on = false, float value = 0); // what the control just registered is
+    // Exclusive selectors register all hit targets before resolving selection.
+    // Expose the resolved state to accessibility in the same frame as paint.
+    void MarkToggle(uint32_t id,bool on) {
+        if(blocked)return;
+        const auto found=std::find_if(nextHits.begin(),nextHits.end(),[&](const auto& item){return item.id==id;});
+        if(found!=nextHits.end()){found->role=Role::Toggle;found->on=on;}
+    }
     void Name(const std::wstring& name, const std::wstring& valueText = L""); // and what to call it, when its words aren't drawn on it
+    void MarkText(uint32_t id) { if(!blocked&&!nextHits.empty()&&nextHits.back().id==id)nextHits.back().textEntry=true; }
+    bool IsTextEntry(uint32_t id) const { return id&&std::any_of(hits.begin(),hits.end(),[&](const auto& i){return i.id==id&&i.textEntry;}); }
     void NoStop(); // the same control as the next one: its words, say; no stop of its own
     void Listen(bool on) { listening = on; }
     void DrawFocus(Color ring, Color edge, float compactAbove=-1.f); // before End
@@ -72,7 +83,11 @@ public:
     bool Busy() const { return animating; } // true = schedule next frame now
     bool Ambient() const { return ambient; } // slow anims, can render at lower rate
     void KeepAlive() { ambient = true; }
+    // A caret requests only its next blink boundary, not ambient animation.
+    void CaretWakeIn(unsigned ms){if(ms&&(!caretWakeMs||ms<caretWakeMs))caretWakeMs=ms;}
+    unsigned CaretWakeMs() const{return caretWakeMs;}
     void Wake() { animating = true; }
+    float IconPhase(uint32_t id,bool trigger=false);
     bool Hand() const { return hand; } // show hand cursor
     bool Captured() const { return active != 0; } // a widget owns the mouse
     bool IsActive(uint32_t id) const { return active == id; }
@@ -113,9 +128,11 @@ private:
     Input in;
     float dt = 0;
     double now = 0;
+    unsigned caretWakeMs=0;
     bool animating = false, ambient = false, hand = false, claimed = false, blocked = false, reducedMotion = false;
     struct RailState { float emphasis=0; double until=-1; };
     std::unordered_map<uint32_t,RailState> rails;
+    cove::icon_motion::State iconMotion;
     uint32_t active = 0;
     float scrollGrab=0;
     std::unordered_map<uint32_t, float> values; // per-id anim state, survives frames
@@ -136,6 +153,9 @@ constexpr float kRowRadius = 9; // a menu row's highlight
 constexpr float kRowFade = 20; // and how fast that highlight comes and goes
 void Pop(Canvas& c, const Theme& t, const D2D1_RECT_F& r, float radius, float a); // soft drop below, solid body, hairline
 float RowHover(Ui& ui, uint32_t id, bool hover); // a menu row's highlight, 0..1, eased
+// Only the active icon is animated; geometry and hit regions never move.
+float IconCue(Ui& ui,int glyph,uint32_t id,bool trigger); // immediate device glyphs skip new motion
+void MotionIcon(Canvas& c,int glyph,D2D1_POINT_2F center,float size,Color ink,bool filled,float phase);
 bool IconBtn(Ui& ui, const Theme& t, uint32_t id, D2D1_POINT_2F c, float size, int glyph, float iconPx,
                 bool enabled = true, bool lit = false);
 bool PlayBtn(Ui& ui, const Theme& t, uint32_t id, D2D1_POINT_2F c, float size, bool playing, bool enabled);
@@ -145,7 +165,7 @@ bool Pill(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, int glyph, 
 void Gauge(Ui& ui, const Theme& t, uint32_t id, D2D1_POINT_2F c, float radius, float thick, float value, bool live = false); // live: eased at full frame rate
 void Spark(Canvas& c, const D2D1_RECT_F& r, const std::vector<float>& values, uint64_t version, float maxV,
                Color line, bool flip = false, const D2D1_ROUNDED_RECT* in = nullptr); // in: kept inside a card's corners, and inside r
-bool Chip(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, const std::wstring& label, bool selected);
+bool Chip(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, const std::wstring& label, bool selected, int icon = 0);
 bool Switch(Ui& ui, const Theme& t, uint32_t id, D2D1_POINT_2F c, bool on, bool enabled = true); // 40x22 toggle
 std::wstring Pct(float v);
 }

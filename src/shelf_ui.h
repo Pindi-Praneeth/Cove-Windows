@@ -5,6 +5,7 @@
 
 #include "glyphs.h"
 #include "page_sheet.h"
+#include "shelf_marquee.h"
 
 namespace shelfui {
 
@@ -23,6 +24,7 @@ constexpr UINT kSmallerSide = 1920, kSmallerVideo = 1280; // a picture's longer 
 
 struct View { // what the page remembers between frames
     int filter = 0; // 0 all, else a ShelfKind + 1
+    bool history=true, seenHistory=false; // Saved and automatic history are exclusive views
     uint32_t collection = sys::shelfmeta::kAll, seenCollection = sys::shelfmeta::kAll;
     std::wstring sourceFilter, seenSource;
     // 1=collection library, 2=move card, 3=source picker
@@ -32,6 +34,11 @@ struct View { // what the page remembers between frames
     float libraryScroll=0;
     bool revealFocus=false, moveError=false;
     float scroll = 0;
+    bool scopeScrollReset = false; // new content starts at its top immediately
+    cove::shelfselect::Selection selectedCards;
+    cove::shelfselect::Gesture marquee,stackMarquee;
+    bool selectMode=false,stackSelectMode=false; // explicit content-selection mode
+    uint64_t selectAnchor=0,stackMarqueeOwner=0,stackMarqueeVersion=0;
     uint64_t preview = 0; // the card open full size
     std::vector<bool> picks; // its files picked
     float pvScroll = 0;
@@ -41,6 +48,7 @@ struct View { // what the page remembers between frames
     std::wstring front; // the folder in the explorer window in front when the menu opened: where copy, move and zip go
     D2D1_POINT_2F menuAt{};
     double menuSince = -10; // the frame it opened on: that frame's own click doesn't close it
+    float menuScroll=0; // overflow actions in a short/narrow panel
     uint64_t carry = 0; // a card carried inside the panel, onto another to stack them
     int carrySlot = -1; // a file carried out of the open stack
     bool carried = false; // this press became a carry: its release is no tap
@@ -55,6 +63,18 @@ struct View { // what the page remembers between frames
     std::vector<size_t> pinned, recent; // indexes into the shelf's items, in order
 };
 View& V();
+// Shared pixel-independent controller for both the Shelf and expanded stack grid.
+bool UpdateMarquee(PageCtx& p,cove::shelfselect::Gesture& gesture,cove::shelfselect::Selection& selected,
+                   const std::vector<cove::shelfselect::Tile>& tiles,const D2D1_RECT_F& view,
+                   const char* control,float& scroll,float& shown,const char* scrollId,bool live,bool rail,bool selectMode,float contentHeight);
+void DrawMarquee(PageCtx& p,const cove::shelfselect::Gesture& gesture);
+inline cove::shelfselect::Box SelectionBox(const D2D1_RECT_F& r){return {r.left,r.top,r.right,r.bottom};}
+inline Color Recessed(const Theme& t,Color outer){
+    if(theme::Contrast())return outer;
+    const float luma=theme::Luma(outer);
+    if(luma<.025f)return outer.Mix(t.card.Alpha(outer.a),.25f);
+    return outer.Mix(Color{0,0,0,outer.a},luma>.35f?.075f:.18f);
+}
 
 struct Art { // a preview on this device
     ComPtr<ID2D1Bitmap> bmp; // one real thumbnail, no blurred paper overlay

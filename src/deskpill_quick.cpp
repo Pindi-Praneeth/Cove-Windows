@@ -247,6 +247,10 @@ void DeskPill::DrawQuick(const Theme& t, const Pose& p, float a) {
 // Restrict hit testing across processes. The hidden swap-chain margin is never a mouse target.
 void DeskPill::ShapeRegion(const Pose& p) {
     if (!hwnd || p.len <= 0 || p.thick <= 0) return;
+    const std::array<float,10> key{p.ax,p.ay,p.angle,p.len,p.thick,p.flat,p.curve,windowView.x,windowView.y,scale};
+    // Most live media presents have an unchanged native hit shape. Avoid 68
+    // trig/transform/round operations without approximating even one pixel.
+    if(lastRegionPoseValid && lastRegion[0].x!=LONG_MIN && key==lastRegionPose)return;
     const auto matrix = D2D1::Matrix3x2F::Rotation(p.angle)*D2D1::Matrix3x2F::Translation(p.ax-windowView.x,p.ay-windowView.y);
     const auto& transform = *D2D1::Matrix3x2F::ReinterpretBaseType(&matrix);
     POINT polygon[68]{};
@@ -267,7 +271,9 @@ void DeskPill::ShapeRegion(const Pose& p) {
     arc(-h + r, p.thick - r, r, 90, 90);
     if (f >= 0) arc(-h - f, f, f, 0, -90);
     else arc(-h + tr, tr, tr, 180, 90);
-    if (std::equal(polygon, polygon + count, lastRegion, [](POINT a, POINT b) { return a.x == b.x && a.y == b.y; })) return;
+    if (lastRegionPoseValid && lastRegion[0].x!=LONG_MIN && std::equal(polygon, polygon + count, lastRegion, [](POINT a, POINT b) { return a.x == b.x && a.y == b.y; })) {
+        lastRegionPose=key;return;
+    }
     HRGN region = CreatePolygonRgn(polygon, count, WINDING);
     if (!region) return;
     // The native region is integer-pixel; include one pixel around the path so
@@ -281,6 +287,8 @@ void DeskPill::ShapeRegion(const Pose& p) {
         }
         DeleteObject(edge);
     }
-    if (SetWindowRgn(hwnd, region, FALSE)) std::copy_n(polygon, count, lastRegion);
-    else DeleteObject(region);
+    if (SetWindowRgn(hwnd, region, FALSE)) {
+        std::copy_n(polygon, count, lastRegion);
+        lastRegionPose=key;lastRegionPoseValid=true;
+    } else DeleteObject(region);
 }
