@@ -1,6 +1,6 @@
 # Cove 0.5.49 performance and validation
 
-These are matched measurements of private predecessor/candidate builds on one Windows laptop, not guarantees for the public binary or whole-app/battery improvements. The stable public binary is rebuilt by Windows CI from the public source; it excludes owner-only artwork.
+These are matched measurements of private predecessor/candidate builds on one Windows laptop, not guarantees for the public binary or whole-app/battery improvements. The stable public binary is rebuilt by Windows CI from the public source.
 
 | Isolated workload | Before | After | Scope |
 |---|---:|---:|---|
@@ -17,4 +17,4 @@ The Shelf visible-row change visited 153,376 versus 20,000,000 items over 10,000
 Search code is unchanged from [0.5.44](../0.5.44/REPORT.md). No new service, compiler-runtime dependency, or search index. No battery-life, physical multi-display or production-wide claims.
 
 ## Evidence scope
-The numeric JSON is a transcription of the matched experiments. No owner logs, clipboard data, local paths, private icons or private screenshots are included. See the attached public CI VALIDATION.txt and PERF-REPORT.json for the exact public commit's hosted fixture.
+The numeric JSON is a transcription of the matched experiments. No owner logs, clipboard data, local paths or private screenshots are included. See the attached public CI VALIDATION.txt and PERF-REPORT.json for the exact public commit's hosted fixture.

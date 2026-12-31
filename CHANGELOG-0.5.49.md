@@ -10,7 +10,7 @@ A stable Windows 11 x64 update, following 0.5.44.
 - Consistent Controls interaction styles and coherent cursor sampling across the floating-island reveal gap.
 - The fast 0.5.44 app and settings search is retained unchanged. No new indexing service or runtime.
 
-The optional GPU snip preview remains experimental and off by default; actual screen acquisition and physical latency were not certified. The normal capture path remains unchanged. Public builds use the established, licensed launch marks and neutral badges; custom local images remain supported.
+The optional GPU snip preview remains experimental and off by default; actual screen acquisition and physical latency were not certified. The normal capture path remains unchanged. The Launch and Search shortcuts retain the owner-supplied recreated icons, exact local host matching, readable dark-mode backing where needed, and custom local image choices. See LICENSES/Launch-AI-marks.md for provenance and third-party trademark notices.
 
 ## Performance and verification
 

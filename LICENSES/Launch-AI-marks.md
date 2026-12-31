@@ -8,7 +8,11 @@ Reviewed 2026-12-30. Cove is independent; website names and marks identify desti
 
 Exact matching is case-insensitive and limited to `huggingface.co` or `www.huggingface.co`. Explicit custom style selection takes precedence.
 
-## Other defaults use neutral initials
+## Owner-supplied recreated artwork
+
+The Cove maintainer supplied twelve 128×128 PNGs, stated that these were created for Cove, and authorized their inclusion in the public release. Original supplied pixels are retained in `res/launch-ai-icons/`; the existing 32×32 premultiplied representations use the local bitmap cache in `src/launch_user_marks.h`. The assets identify destination services; they do not claim affiliation or endorsement. The owner authorization concerns the supplied artwork; separate permission from underlying third-party trademark owners has not been verified. Cove claims no rights in those underlying trademarks and no trademark sublicense under GPL. ChatGPT retains a neutral badge. Explicit custom icons take precedence.
+
+## Third-party brand guidance
 
 Publicly visible logos, press kits, or third-party icon code licenses alone do not establish authorization for proprietary product-logo redistribution within this app.
 
@@ -28,4 +32,19 @@ Publicly visible logos, press kits, or third-party icon code licenses alone do n
 | NotebookLM | Google product icon permission not verified under ask-first guidance. | [Google brand guidance](https://about.google/brand-resource-center/guidance/) |
 | Poe | No official logo redistribution permission verified. | [Poe terms](https://poe.com/tos) |
 
-The neutral initials are Cove's generic text badges, not traced or imitated logos. Existing local Image (PNG/ICO), Initials and Globe options allow a user to select an image they have permission to use. No network requests, browser cache scraping, or external icon services are performed by Cove.
+Neutral initials are available as generic text badges. Existing local Image (PNG/ICO), Initials and Globe options allow a user to select an image they have permission to use. No network requests, browser cache scraping, or external icon services are performed by Cove.
+
+## Source artwork checksums
+
+- `claude.png`: `8a917bf92fb10fc63f8beada8404de536ccff533220df9ee65ec7e79edef40fd`
+- `copilot.png`: `b62d5d5d881a77f90a7944d5024dcba3392c51f205c7e64caabf1f12e62786f2`
+- `deepseek.png`: `5e4c9d92ce803086495a17dfde32857daa973c349253bbaaf93a00f9af860a84`
+- `gemini.png`: `71f16ab2741584a5c86d1be77dddeb14aa50b3b98183d80d6f6aad640f1d3e43`
+- `grok.png`: `55aac0a064ab599f61845ce689f1130ac2c9c4831ab02c3e81730c6063f95e5a`
+- `kimi.png`: `a434ad5b20372596b6f845dad130b49f622ff236d57888e3c6f4e982826e35f6`
+- `meta-ai.png`: `222c71e98a5576492f2cb9b33d8acfd21a7f8cfbae40ca63194389ddc89a6f53`
+- `mistral.png`: `b350939300e2dff51da95a70d55873bc04b98364b35b5dbe1ad2aaada0418558`
+- `notebooklm.png`: `7d5af42ae1c3941a6605f90dd291d65634189b823f45fce2259c0a89b2458515`
+- `perplexity.png`: `3b810bfe2406bf2d67fc4ba7a996707ab318795fb57e60b88f7e35abeef191b6`
+- `poe.png`: `9ed89ef0dcb22216e2581eed34d3991082f729b9e9f0f0407cb1b7dab990536b`
+- `qwen.png`: `3a25d0864e9e983d08e484e491e1b41f6dd4ae82d64b362f80c903dbf4e3f376`
