@@ -8,6 +8,7 @@
 #include "shelf_provenance.h"
 #include "shelf_link_preview.h"
 #include "shelf_filter_layout.h"
+#include "shelf_visible_rows.h"
 #include "chrome.h"
 #include "starfall.h"
 
@@ -351,7 +352,8 @@ void StackView(PageCtx& p,const D2D1_RECT_F& bounds,const sys::ShelfItem& it,boo
     const bool tileLive=live&&!marqueeOwn;
     D2D1_POINT_2F ms = ui.In().mouse, ps = ui.In().pressPos;
     c.PushClip(b);
-    for (size_t i = 0; i < it.files.size(); ++i) {
+    const auto visible = cove::shelfgrid::VisibleItems(it.files.size(), static_cast<size_t>(cols), b.top - off, ch, kGap, b.top, b.bottom);
+    for (size_t i = visible.first; i < visible.end; ++i) {
         D2D1_RECT_F r = Rect(b.left + (i % cols) * (cw + kGap), b.top - off + (i / cols) * (ch + kGap), cw, ch);
         if (r.bottom < b.top || r.top > b.bottom) continue;
         uint32_t id = Ui::Id("sh.pv.file", (int)i);

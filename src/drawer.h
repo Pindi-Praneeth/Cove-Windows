@@ -251,6 +251,8 @@ private:
     D2D1_RECT_F RailBox() const { return D2D1_RECT_F{0, 0, CW(), kTopRail}; } // the rail, in panel space
     void TrackLeave();
     bool MouseIn() const;
+    bool MouseInAt(POINT point) const;
+    void LongRevealAt(POINT point,bool cursorKnown); // one cursor sample for the whole native timer decision
 
     void Open();
     void Close(bool rememberPage = true);

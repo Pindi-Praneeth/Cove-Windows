@@ -717,9 +717,13 @@ bool DeskPill::HitNative(int x,int y) const {
 }
 
 bool DeskPill::MouseOn() const {
-    POINT p;
-    RECT r;
-    if (!hwnd || !IsWindowVisible(hwnd) || !GetCursorPos(&p) || !GetWindowRect(hwnd, &r) || !PtInRect(&r,p)) return false;
+    POINT p{};
+    return GetCursorPos(&p)&&MouseOnAt(p);
+}
+
+bool DeskPill::MouseOnAt(POINT p) const {
+    RECT r{};
+    if (!hwnd || !IsWindowVisible(hwnd) || !GetWindowRect(hwnd, &r) || !PtInRect(&r,p)) return false;
     HRGN region=CreateRectRgn(0,0,0,0);
     bool inside=region && GetWindowRgn(hwnd,region)!=ERROR && PtInRegion(region,p.x-r.left,p.y-r.top);
     if(region) DeleteObject(region);
@@ -727,12 +731,17 @@ bool DeskPill::MouseOn() const {
 }
 
 bool DeskPill::MouseApproaching() const {
+    POINT p{};
+    const bool known=GetCursorPos(&p)!=FALSE;
+    return MouseApproachingAt(p,known);
+}
+
+bool DeskPill::MouseApproachingAt(POINT p,bool cursorKnown) const {
     if(!model.contextualIsland||!hwnd||!wantUp||aside||Editing())return false;
     if(GetCapture()==hwnd)return true;
+    if(!cursorKnown)return false;
     const auto goal=Goal();
     if(goal.flat>=.5f)return false;
-    POINT p{};
-    if(!GetCursorPos(&p))return false;
     const auto box=Box(goal,0);
     return cove::FloatingIslandApproach(spec.edge,(p.x-monitor.left)/scale,(p.y-monitor.top)/scale,
                                        MW,MH,box.left,box.top,box.right,box.bottom);

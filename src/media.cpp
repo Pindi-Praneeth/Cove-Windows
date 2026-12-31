@@ -1,4 +1,5 @@
 #include "media.h"
+#include "radio_demand_policy.h"
 #include "media_session_policy.h"
 #include "shelf_provenance.h"
 #include "browser_song_policy.h"
@@ -1255,77 +1256,124 @@ winrt::fire_and_forget RunCmd(MediaP s, Cmd cmd, double arg) { // by value: keep
 struct RadioState {
     std::atomic<HWND> notify{nullptr};
     std::atomic<UINT> msg{0};
-    std::atomic<bool> closed{false}, started{false};
-    std::atomic<bool> busy{false}, asked{false}; // a lookup is running; access was requested once
-    std::atomic<ULONGLONG> tried{0}; // when the last lookup began
-    std::atomic<bool> hasWifi{false}, hasBt{false}, wifiOn{false}, btOn{false}; // atomics so getters skip the lock
-
-    std::mutex mu; // guards radios + revokers
+    std::atomic<bool> closed{false}, started{false}, asked{false}, desiredActive{false};
+    std::atomic<ULONGLONG> tried{0};
+    std::atomic<bool> hasWifi{false}, hasBt{false}, wifiOn{false}, btOn{false};
+    std::mutex mu; // guards handles, revokers and demand
+    radio_policy::Demand demand;
     WR::Radio wifi{nullptr}, bt{nullptr};
     WR::Radio::StateChanged_revoker wifiRev, btRev;
 };
 using RadioP = std::shared_ptr<RadioState>;
 
-void OnRadio(const std::weak_ptr<RadioState>& w, const WR::Radio& sender) noexcept { // runs on winrt threadpool
+void OnRadio(const std::weak_ptr<RadioState>& w, const WR::Radio& sender, uint64_t epoch) noexcept {
     try {
-        auto s = w.lock();
-        if (!s || s->closed.load() || !sender) return;
-        const bool on = sender.State() == WR::RadioState::On;
-        const auto kind = sender.Kind();
-        std::atomic<bool>* slot = kind == WR::RadioKind::WiFi ? &s->wifiOn // pick flag by radio kind
-                                : kind == WR::RadioKind::Bluetooth ? &s->btOn
-                                                                   : nullptr;
-        if (slot && slot->exchange(on) != on) Ping(*s); // ping only on real flips
+        auto s=w.lock();
+        if(!s || s->closed.load() || !sender) return;
+        {
+            std::lock_guard lock(s->mu);
+            if(!s->demand.AcceptEvent(epoch)) return;
+        }
+        const auto kind=sender.Kind();
+        const bool on=sender.State()==WR::RadioState::On;
+        bool changed=false;
+        {
+            std::lock_guard lock(s->mu);
+            if(!s->demand.AcceptEvent(epoch)) return;
+            if(kind==WR::RadioKind::WiFi) changed=s->wifiOn.exchange(on)!=on;
+            else if(kind==WR::RadioKind::Bluetooth) changed=s->btOn.exchange(on)!=on;
+        }
+        if(changed) Ping(*s);
+    } catch (...) { LogErr(L"radio changed"); }
+}
+
+// Keep radio objects (instant commands and a cached snapshot), not their
+// expensive Windows StateChanged monitors, while the drawer is closed.
+// All subscription changes happen off the UI thread. A new visibility
+// epoch arriving during an asynchronous operation schedules reconciliation.
+winrt::fire_and_forget StartRadios(RadioP s) {
+    try {
+        co_await winrt::resume_background();
+        for(;;) {
+            radio_policy::Plan plan{};
+            WR::Radio wifi{nullptr}, bt{nullptr};
+            WR::Radio::StateChanged_revoker oldW, oldB;
+            {
+                std::lock_guard lock(s->mu);
+                auto next=s->demand.Take();
+                if(!next) co_return;
+                plan=*next;
+                wifi=s->wifi; bt=s->bt;
+                if(!plan.active) {
+                    oldW=std::move(s->wifiRev);
+                    oldB=std::move(s->btRev);
+                }
+            }
+            // Revoke unlocked, and before reading a closed drawer snapshot.
+            oldW={}; oldB={};
+            try {
+                const bool initial=!s->asked.exchange(true);
+                if(initial) {
+                    const auto access=co_await WR::Radio::RequestAccessAsync();
+                    if(access!=WR::RadioAccessStatus::Allowed) Log(L"radios", L"access not allowed; states are read-only");
+                }
+                if((initial || plan.active) && (!wifi || !bt)) {
+                    s->tried.store(GetTickCount64());
+                    const auto radios=co_await WR::Radio::GetRadiosAsync();
+                    const bool haveW=!!wifi, haveB=!!bt;
+                    for(const auto& r:radios) {
+                        const auto kind=r.Kind();
+                        if(kind==WR::RadioKind::WiFi && !haveW && (!wifi || (wifi.State()!=WR::RadioState::On && r.State()==WR::RadioState::On))) wifi=r;
+                        else if(kind==WR::RadioKind::Bluetooth && !bt && !haveB) bt=r;
+                    }
+                }
+                // Handles are useful even if the panel closed during discovery.
+                // A late worker must not install watchers for an obsolete epoch.
+                {
+                    std::lock_guard lock(s->mu);
+                    if(s->closed.load()) co_return;
+                    s->wifi=wifi; s->bt=bt;
+                    if(!s->demand.Accept(plan)) continue;
+                }
+                std::weak_ptr<RadioState> w=s;
+                WR::Radio::StateChanged_revoker wr, br;
+                if(plan.active) {
+                    if(wifi) wr=wifi.StateChanged(winrt::auto_revoke,[w,epoch=plan.epoch](const WR::Radio& r,auto&&){OnRadio(w,r,epoch);});
+                    if(bt) br=bt.StateChanged(winrt::auto_revoke,[w,epoch=plan.epoch](const WR::Radio& r,auto&&){OnRadio(w,r,epoch);});
+                }
+                const bool wifiOn=wifi && wifi.State()==WR::RadioState::On;
+                const bool btOn=bt && bt.State()==WR::RadioState::On;
+                {
+                    std::lock_guard lock(s->mu);
+                    if(!s->demand.Accept(plan)) continue;
+                    oldW=std::move(s->wifiRev);oldB=std::move(s->btRev);
+                    s->wifiRev=std::move(wr); s->btRev=std::move(br);
+                    s->hasWifi.store(!!wifi);s->hasBt.store(!!bt);
+                    s->wifiOn.store(wifiOn);s->btOn.store(btOn);
+                }
+                oldW={};oldB={};
+                // Re-read after subscription publication, catching a state
+                // transition between registering and installing the snapshot.
+                if(plan.active) {
+                    if(wifi) OnRadio(w,wifi,plan.epoch);
+                    if(bt) OnRadio(w,bt,plan.epoch);
+                }
+                Ping(*s);
+            } catch (...) { LogErr(L"radios reconcile"); }
+        }
     } catch (...) {
-        LogErr(L"radio changed");
+        std::lock_guard lock(s->mu);
+        s->demand.Failed();
+        LogErr(L"radios start");
     }
 }
 
-winrt::fire_and_forget StartRadios(RadioP s) { // also the later lookups: a radio already held is kept, only a missing kind is filled in
-    struct Done {
-        RadioState& st;
-        ~Done() { st.busy.store(false); } // the next recheck may run, however this one ends
-    } done{*s};
-    try {
-        co_await winrt::resume_background();
-        if (!s->asked.exchange(true)) {
-            const auto access = co_await WR::Radio::RequestAccessAsync(); // needed for SetStateAsync
-            if (access != WR::RadioAccessStatus::Allowed) Log(L"radios", L"access not allowed; states are read-only");
-        }
-        const auto radios = co_await WR::Radio::GetRadiosAsync();
-        bool haveW = s->hasWifi.load(), haveB = s->hasBt.load();
-        WR::Radio wifi{nullptr}, bt{nullptr};
-        for (const auto& r : radios) {
-            const auto kind = r.Kind();
-            if (kind == WR::RadioKind::WiFi && !haveW && (!wifi || (wifi.State() != WR::RadioState::On && r.State() == WR::RadioState::On))) wifi = r; // the one that's on: a pc can list a second, switched-off or virtual one first
-            else if (kind == WR::RadioKind::Bluetooth && !bt && !haveB) bt = r;
-        }
-        if (!wifi && !bt) co_return; // nothing new: still missing, or both were already there
-        std::weak_ptr<RadioState> w = s;
-        WR::Radio::StateChanged_revoker wr, br;
-        if (wifi) wr = wifi.StateChanged(winrt::auto_revoke, [w](const WR::Radio& r, auto&&) { OnRadio(w, r); });
-        if (bt) br = bt.StateChanged(winrt::auto_revoke, [w](const WR::Radio& r, auto&&) { OnRadio(w, r); });
-        const bool wifiOn = wifi && wifi.State() == WR::RadioState::On; // read after subscribing so no flip is missed
-        const bool btOn = bt && bt.State() == WR::RadioState::On;
-        {
-            std::lock_guard lock(s->mu);
-            if (s->closed.load()) co_return; // revokers unhook on return
-            if (wifi) {
-                s->wifi = wifi;
-                s->wifiRev = std::move(wr);
-                s->wifiOn.store(wifiOn);
-                s->hasWifi.store(true);
-            }
-            if (bt) {
-                s->bt = bt;
-                s->btRev = std::move(br);
-                s->btOn.store(btOn);
-                s->hasBt.store(true);
-            }
-        }
-        Ping(*s); // paint with the real state
-    } catch (...) {
-        LogErr(L"radios start");
+void LaunchRadios(const RadioP& s) noexcept {
+    try { StartRadios(s); }
+    catch (...) {
+        std::lock_guard lock(s->mu);
+        s->demand.Failed();
+        LogErr(L"radios launch");
     }
 }
 
@@ -1336,14 +1384,22 @@ winrt::fire_and_forget SetRadio(RadioP s, bool wifiRadio, bool on) {
         {
             std::lock_guard lock(s->mu);
             if (s->closed.load()) co_return;
-            r = wifiRadio ? s->wifi : s->bt; // copy ref, await unlocked
+            r = wifiRadio ? s->wifi : s->bt;
         }
         if (!r) co_return;
-        const auto res = co_await r.SetStateAsync(on ? WR::RadioState::On : WR::RadioState::Off); // StateChanged reports the result
-        if (res != WR::RadioAccessStatus::Allowed) Log(L"radios", L"SetStateAsync was not allowed");
-    } catch (...) {
-        LogErr(L"radios set");
-    }
+        const auto res=co_await r.SetStateAsync(on ? WR::RadioState::On : WR::RadioState::Off);
+        if(res!=WR::RadioAccessStatus::Allowed) Log(L"radios", L"SetStateAsync was not allowed");
+        // Explicit clicks still work with no subscription, e.g. when the
+        // drawer closes during SetStateAsync. Never publish an optimistic value.
+        const bool observed=r.State()==WR::RadioState::On;
+        bool changed=false;
+        {
+            std::lock_guard lock(s->mu);
+            if(s->closed.load() || (wifiRadio?s->wifi:s->bt)!=r) co_return;
+            changed=(wifiRadio?s->wifiOn:s->btOn).exchange(observed)!=observed;
+        }
+        if(changed) Ping(*s);
+    } catch (...) { LogErr(L"radios set"); }
 }
 
 void CloseRadios(const RadioP& s) noexcept {
@@ -1353,6 +1409,7 @@ void CloseRadios(const RadioP& s) noexcept {
         {
             std::lock_guard lock(s->mu);
             s->closed.store(true); // stops late callbacks from pinging
+            s->demand.Close();
             a = std::move(s->wifiRev);
             b = std::move(s->btRev);
             wifi = std::move(s->wifi);
@@ -1502,33 +1559,35 @@ Radios::~Radios() {
 
 void Radios::Start(HWND notify, UINT msg) {
     if (!impl || !impl->s) return;
-    auto& s = impl->s;
-    s->notify.store(notify);
-    s->msg.store(msg);
-    if (s->started.exchange(true)) return; // idempotent
-    s->busy.store(true);
-    s->tried.store(GetTickCount64());
-    try {
-        StartRadios(s); // fire and forget
-    } catch (...) {
-        s->busy.store(false);
-        LogErr(L"Radios::Start");
-    }
+    auto& s=impl->s;
+    s->notify.store(notify);s->msg.store(msg);
+    if(s->started.exchange(true)) return;
+    bool launch=false;
+    {std::lock_guard lock(s->mu);launch=s->demand.Set(s->desiredActive.load());if(!launch)launch=s->demand.Request();}
+    if(launch) LaunchRadios(s);
+}
+
+void Radios::SetDemand(bool active) {
+    if(!impl || !impl->s) return;
+    auto& s=impl->s;
+    s->desiredActive.store(active);
+    if(!s->started.load())return;
+    bool launch=false;
+    {std::lock_guard lock(s->mu);launch=s->demand.Set(active);}
+    if(launch) LaunchRadios(s);
 }
 
 void Radios::Recheck() {
-    constexpr ULONGLONG kRecheckMs = 10000; // a panel opened again and again looks once per this, at most
-    if (!impl || !impl->s || !impl->s->started.load() || (HasWifi() && HasBt())) return;
-    auto& s = impl->s;
-    ULONGLONG now = GetTickCount64();
-    if (now - s->tried.load() < kRecheckMs || s->busy.exchange(true)) return;
-    s->tried.store(now);
-    try {
-        StartRadios(s);
-    } catch (...) {
-        s->busy.store(false);
-        LogErr(L"Radios::Recheck");
+    constexpr ULONGLONG kRecheckMs=10000;
+    if(!impl || !impl->s || !impl->s->started.load() || (HasWifi()&&HasBt()))return;
+    auto& s=impl->s;
+    bool launch=false;
+    {
+        std::lock_guard lock(s->mu);
+        if(!s->demand.Active() || GetTickCount64()-s->tried.load()<kRecheckMs)return;
+        launch=s->demand.Request();
     }
+    if(launch)LaunchRadios(s);
 }
 
 bool Radios::HasWifi() const { return impl && impl->s && impl->s->hasWifi.load(); } // lock-free reads for paint

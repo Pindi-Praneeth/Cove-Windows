@@ -1,12 +1,20 @@
-# Cove 0.5.44
+# Cove 0.5.49
 
-Windows 11 x64 release, unsigned. Extract into a new folder; existing installations are never overwritten.
+A stable Windows 11 x64 update, following 0.5.44.
 
-- Search: immediate warm application and settings matches, indexed filename enrichment, scope prefixes, website shortcuts, native file icons, keyboard editing, recent searches, and global Win+Alt+F. No independent index or new service.
-- Shelf: Clipboard opens first; distinct Saved view, pause capture, type filters, stable counts, previews, source icons, drag selection and autoscroll. Quick notes live in Now.
-- Go: editable web shortcuts, drag reorder and local custom images; generic initials/globe for other providers and the authorized Hugging Face mark.
-- Now and Today: playback seek corrections, calendar/weather alignment, live clock and date, timer step corrections, centered completion cues.
-- Controls and Dashboard: useful system actions, configurable resource trends and direct preferred Task Manager access. Native Windows flyouts remain the fallback.
-- Polish: reordering cues, compact filters, theme and settings navigation, caret/focus behavior, finite animations, and quieter rendering. All prior installation and privacy safeguards remain.
+## What's improved
+- Radio state refresh is demand-driven; stale callbacks are rejected.
+- Shelf loads saved items with fewer intermediate allocations and visits only visible rows during layout. Existing saved data and clipboard behavior are preserved.
+- Compatible image decodes write into WIC-owned bitmap memory; the original path remains a fallback.
+- The closed mixer avoids enumerating audio sessions for saved empty groups while retaining pending cleanup and assigned applications.
+- Consistent Controls interaction styles and coherent cursor sampling across the floating-island reveal gap.
+- The fast 0.5.44 app and settings search is retained unchanged. No new indexing service or runtime.
 
-Benchmarks: [full hardware-specific report](https://github.com/Pindi-Praneeth/Cove-Windows/blob/main/docs/benchmarks/0.5.44/REPORT.md). On the tested laptop, the .44 production search worker delivered warm app matches in 0.45 ms median vs 129.32 ms in .43; indexed shortcut matches took 126.23 ms median. These are worker timings, not complete UI latency. Everything and Switchblade experiments are documented but not dependencies or bundled code. Public source excludes privately supplied provider logos; local icon choice remains available. Hosted Windows CI validates the public release.
+The optional GPU snip preview remains experimental and off by default; actual screen acquisition and physical latency were not certified. The normal capture path remains unchanged. Public builds use the established, licensed launch marks and neutral badges; custom local images remain supported.
+
+## Performance and verification
+
+See the attached BENCHMARK-REPORT.md. The public Windows build is packaged only after the existing native, portable, window, Shelf, timer, installer and 300-second idle checks pass. Laptop and synthetic research figures are not public CI measurements or battery-life claims.
+
+## Download and upgrade
+Unsigned Windows 11 x64. Verify SHA-256 against the release's SHA256SUMS.txt; extract to a new folder or use the per-user installer. Exit your previous Cove before starting. Keep the old version for rollback. Matching GPL-3.0 corresponding source is included. Do not disable Windows security.

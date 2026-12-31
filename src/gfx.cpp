@@ -10,6 +10,7 @@
 #include <dxgi1_3.h>
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <utility>
 
@@ -350,8 +351,33 @@ static ComPtr<IWICBitmapSource> FastDecode(IWICBitmapFrameDecode* frame, UINT ma
     if (FAILED(transform->GetClosestSize(&tw, &th))) return nullptr; // jpeg decodes at 1/2, 1/4, 1/8 for free
     WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
     if (FAILED(transform->GetClosestPixelFormat(&fmt)) || fmt != GUID_WICPixelFormat24bppBGR) return nullptr; // only handle plain bgr
-    UINT stride = (tw * 3 + 3) & ~3u; // rows padded to 4 bytes
-    std::vector<BYTE> pixels((size_t)stride * th);
+    // Write directly into the WIC-owned bitmap when the decoder and lock
+    // agree on the padded BGR stride. The returned image and conversion are
+    // precisely the same; keep the legacy intermediate-buffer fallback.
+    if (!tw || !th || tw > static_cast<UINT>(INT_MAX) || th > static_cast<UINT>(INT_MAX)) return nullptr;
+    const uint64_t row = (static_cast<uint64_t>(tw) * 3 + 3) & ~uint64_t{3};
+    const uint64_t bytes = row * th;
+    if (row > UINT_MAX || bytes > UINT_MAX) return nullptr;
+    const UINT stride = static_cast<UINT>(row);
+    if ((tw & 3u) == 0) { // BGR row needs no trailing alignment padding
+        ComPtr<IWICBitmap> direct;
+        if (SUCCEEDED(g->wic->CreateBitmap(tw, th, GUID_WICPixelFormat24bppBGR, WICBitmapCacheOnLoad, &direct))) {
+            const WICRect rect = {0, 0, static_cast<INT>(tw), static_cast<INT>(th)};
+            ComPtr<IWICBitmapLock> lock;
+            UINT actualStride = 0, capacity = 0;
+            BYTE* data = nullptr;
+            if (SUCCEEDED(direct->Lock(&rect, WICBitmapLockWrite, &lock)) &&
+                SUCCEEDED(lock->GetStride(&actualStride)) && actualStride == stride &&
+                SUCCEEDED(lock->GetDataPointer(&capacity, &data)) && data && capacity >= bytes &&
+                SUCCEEDED(transform->CopyPixels(nullptr, tw, th, &fmt, WICBitmapTransformRotate0,
+                    actualStride, static_cast<UINT>(bytes), data)) && fmt == GUID_WICPixelFormat24bppBGR) {
+                lock.Reset(); // release write lock before the converter sees the bitmap
+                return direct;
+            }
+        } // lock and failed bitmap are released before trying the legacy path
+    }
+    fmt = GUID_WICPixelFormat24bppBGR;
+    std::vector<BYTE> pixels(static_cast<size_t>(bytes));
     if (FAILED(transform->CopyPixels(nullptr, tw, th, &fmt, WICBitmapTransformRotate0, stride, (UINT)pixels.size(), pixels.data())))
         return nullptr;
     ComPtr<IWICBitmap> bitmap;

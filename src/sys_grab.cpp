@@ -356,6 +356,9 @@ bool Monitor(HMONITOR mon, bool cursor, bool keepHdr, Picture& out) {
 
 std::vector<Screen> Screens(bool cursor, bool keepHdr) {
     std::vector<Screen> out;
+    wchar_t gpuOpt[2]{};
+    const bool gpuFrozen = !cursor && !keepHdr && GetSystemMetrics(SM_CMONITORS) == 1 &&
+        GetEnvironmentVariableW(L"COVE_EXPERIMENT_GPU_SNIP", gpuOpt, 2) == 1 && gpuOpt[0] == L'1';
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return out;
     ComPtr<IDXGIAdapter1> a;
@@ -402,6 +405,21 @@ std::vector<Screen> Screens(bool cursor, bool keepHdr) {
                 if (Read(dev.Get(), ctx.Get(), tex.Get(), td.Width, td.Height, s.pic, hdr, keepHdr, hdr ? SdrWhite(d.DeviceName) : 1)) {
                     s.pic = Rotate(std::move(s.pic), d.Rotation);
                     if (cursor) DrawCursor(s.pic, s.rc);
+                    // The CPU snapshot remains authoritative for loupe, marks and final output.
+                    // Only a known SDR, upright, cursor-free frame can feed the frozen surface unchanged.
+                    if (gpuFrozen && ai == 0 && d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 &&
+                        d.Rotation == DXGI_MODE_ROTATION_IDENTITY && td.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
+                        td.SampleDesc.Count == 1 && td.ArraySize == 1 && td.MipLevels == 1 &&
+                        td.Width == s.pic.w && td.Height == s.pic.h) {
+                        auto owned = td;
+                        owned.Usage = D3D11_USAGE_DEFAULT;
+                        owned.BindFlags = 0;
+                        owned.CPUAccessFlags = 0;
+                        owned.MiscFlags = 0;
+                        if (SUCCEEDED(dev->CreateTexture2D(&owned, nullptr, &s.frozenGpu))) {
+                            ctx->CopyResource(s.frozenGpu.Get(), tex.Get());
+                        }
+                    }
                     out.push_back(std::move(s));
                 }
             }

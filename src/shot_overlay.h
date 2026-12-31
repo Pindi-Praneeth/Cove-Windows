@@ -75,6 +75,7 @@ private:
         RECT rc{}; // screen pixels
         float scale = 1;
         sys::grab::Picture pic;
+        ComPtr<ID3D11Texture2D> frozenGpu;
         ComPtr<IDXGISwapChain2> swap;
         ComPtr<ID2D1Bitmap1> back;
         ComPtr<IDCompositionTarget> target;
@@ -112,7 +113,7 @@ private:
     bool ScrollHole(RECT& rc) const; // the innermost scrolling part under the mouse, in the window in front there
     static LRESULT CALLBACK Proc(HWND, UINT, WPARAM, LPARAM);
     LRESULT Handle(HWND h, UINT msg, WPARAM wp, LPARAM lp);
-    bool MakeDev();
+    bool MakeDev(ID3D11Device* shared = nullptr);
     bool MakePane(Pane& p);
     void FindWindows();
     bool Freeze(Pane& p); // its picture onto the still surface

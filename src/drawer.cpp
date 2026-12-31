@@ -407,16 +407,30 @@ void Drawer::TrackLeave() {
 UINT Drawer::CloseDelay() const {return cove::TrayLeaveDelay((UINT)cfg.closeMs,model.contextualIsland,opened,page==Model::kPgFind||page==Model::kPgControls||model.nowShortcutEdit||model.settingsOpen);}
 
 bool Drawer::MouseIn() const {
-    POINT p;
-    RECT r;
-    GetCursorPos(&p);
-    GetWindowRect(hwnd, &r);
-    if (!PtInRect(&r, p)) return false; // real cursor check, leave msgs can lie
+    POINT p{};
+    return GetCursorPos(&p)&&MouseInAt(p);
+}
+
+bool Drawer::MouseInAt(POINT p) const {
+    RECT r{};
+    if (!hwnd||!GetWindowRect(hwnd,&r)||!PtInRect(&r,p)) return false; // native region check, leave msgs can lie
     if (!rgnOn) return true;
     HRGN rg = CreateRectRgn(0, 0, 0, 0); // the island or the right edge's trim: inside the live part, not just the window
     bool in = rg && GetWindowRgn(hwnd, rg) != ERROR && PtInRegion(rg, p.x - r.left, p.y - r.top);
     if (rg) DeleteObject(rg);
     return in;
+}
+
+void Drawer::LongRevealAt(POINT point,bool cursorKnown) {
+    const auto holds=[&](const auto& pill){
+        return pill&&((cursorKnown&&pill->MouseOnAt(point))||
+            (pill->Screen()==mon&&pill->MouseApproachingAt(point,cursorKnown)));
+    };
+    const bool onAnyDesk=holds(desk)||std::any_of(extraDesks.begin(),extraDesks.end(),holds);
+    if(longHeld&&(Stays()||onAnyDesk||(cursorKnown&&MouseInAt(point))))
+        SetTimer(hwnd,kLongTimer,cove::CompactRevealDelay(model.IslandLingerMs((UINT)cfg.closeMs),
+            model.contextualIsland&&model.IslandFloatFor(!deskView),false),nullptr);
+    else { KillTimer(hwnd,kLongTimer);longHeld=false;SyncDesk(); }
 }
 
 void Drawer::Open() {
@@ -1675,14 +1689,9 @@ LRESULT Drawer::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (wp == kLongTimer) { // lingers as the small pill would, for as long as the mouse is on it or something holds it up
-            const auto holds=[this](const auto& p){
-                return p&&(p->MouseOn()||(p->Screen()==mon&&p->MouseApproaching()));
-            };
-            const bool onAnyDesk=holds(desk)||std::any_of(extraDesks.begin(),extraDesks.end(),holds);
-            if (longHeld && (Stays() || onAnyDesk || MouseIn()))
-                SetTimer(hwnd,kLongTimer,cove::CompactRevealDelay(model.IslandLingerMs((UINT)cfg.closeMs),
-                    model.contextualIsland&&model.IslandFloatFor(!deskView),false),nullptr);
-            else { KillTimer(hwnd, kLongTimer); longHeld = false; SyncDesk(); }
+            POINT point{};
+            const bool cursorKnown=GetCursorPos(&point)!=FALSE;
+            LongRevealAt(point,cursorKnown);
             return 0;
         }
         if (wp == kDeskTimer) {

@@ -1,3 +1,8 @@
+#include <winrt/base.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Devices.Radios.h>
+#include <thread>
 #include "verification.h"
 #include "feeds.h"
 #include "faces.h"
@@ -15,6 +20,7 @@
 #include "find_shortcut.h"
 #include "find_icons.h"
 #include "drawer_corner_policy.h"
+#include "interaction_motion.h"
 #include "deskpill.h"
 #include "stage.h"
 #include "stageprefs.h"
@@ -125,6 +131,29 @@ struct MotionTrace {
 
 struct IslandChecks {
     static void OpenOrdinary(DeskPill& d){d.OpenPrimary();}
+    // Derive the crossing from the actual floating target, not the cached
+    // drawer context or an assumed 20-DIP position. The horizontal overlap
+    // is still required: a wholly misaligned reveal strip is a real failure.
+    static bool FloatingGap(DeskPill& d,const RECT& strip,POINT& gap,POINT& away){
+        const auto goal=d.Goal();
+        const auto box=d.Box(goal,0);
+        if(d.spec.edge!=0||goal.flat>=.5f||d.scale<=0.f||box.top<=0.f||
+           box.right<=box.left||box.bottom<=box.top)return false;
+        const LONG bodyLeft=d.monitor.left+static_cast<LONG>(std::ceil(box.left*d.scale));
+        const LONG bodyRight=d.monitor.left+static_cast<LONG>(std::ceil(box.right*d.scale));
+        const LONG bodyTop=d.monitor.top+static_cast<LONG>(std::floor(box.top*d.scale));
+        const LONG lo=(std::max)(strip.left,bodyLeft),hi=(std::min)(strip.right,bodyRight);
+        printf("Floating reveal geometry: strip span=%ld, body span=%ld, overlap=%ld, air gap=%ld, dpi=%.2f\n",
+            strip.right-strip.left,bodyRight-bodyLeft,hi-lo,bodyTop-d.monitor.top,d.scale);
+        if(hi<=lo||bodyTop<=d.monitor.top+1)return false;
+        gap={lo+(hi-lo)/2,d.monitor.top+(bodyTop-d.monitor.top)/2};
+        away={gap.x,d.monitor.bottom-4};
+        const auto inCorridor=[&](POINT pt){
+            return cove::FloatingIslandApproach(d.spec.edge,(pt.x-d.monitor.left)/d.scale,
+                (pt.y-d.monitor.top)/d.scale,d.MW,d.MH,box.left,box.top,box.right,box.bottom);
+        };
+        return gap.y<bodyTop&&inCorridor(gap)&&!inCorridor(away);
+    }
     static int Window(M& m) {
         DeskPill d(m);
         CHECK(d.Create());
@@ -3245,32 +3274,74 @@ struct DrawerChecks {
         CHECK(RapidTabs(*d)==0);
         return 0;
     }
-    static int FloatingReveal(Drawer& d){
+    static int FloatingReveal(Drawer& d,bool physical=false){
         auto& m=d.model;
         CHECK(d.desk&&d.desk->Up()&&!d.opened&&m.contextualIsland&&!d.Side());
-        const int pin=m.contextPin,desktopPin=m.pillDesk,floatDesk=m.islandFloat,floatApp=m.islandAppFloat;
-        const int gapDesk=m.islandGap,gapApp=m.islandAppGap;
-        POINT previous{};CHECK(GetCursorPos(&previous));
+        POINT previous{};if(physical)CHECK(GetCursorPos(&previous));
+        struct Restore {
+            Drawer& d;Model& m;POINT cursor;
+            int pin,desktopPin,floatDesk,floatApp,gapDesk,gapApp;
+            bool held,physical,finished=false;
+            bool Finish(){
+                if(finished)return true;
+                finished=true;
+                KillTimer(d.hwnd,Drawer::kLongTimer);
+                d.longHeld=held;
+                m.contextPin=pin;m.pillDesk=desktopPin;m.islandFloat=floatDesk;m.islandAppFloat=floatApp;
+                m.islandGap=gapDesk;m.islandAppGap=gapApp;
+                d.desk->Want(false,d.mon,true);
+                d.SyncStay();
+                if(held)SetTimer(d.hwnd,Drawer::kLongTimer,cove::CompactRevealDelay(
+                    m.IslandLingerMs((UINT)d.cfg.closeMs),m.IslandFloatFor(!d.deskView)!=0,true),nullptr);
+                const bool moved=!physical||SetCursorPos(cursor.x,cursor.y)!=FALSE;
+                return d.desk->Up()&&moved;
+            }
+            ~Restore(){if(!finished){try{Finish();}catch(...){if(physical)SetCursorPos(cursor.x,cursor.y);}}}
+        } restore{d,m,previous,m.contextPin,m.pillDesk,m.islandFloat,m.islandAppFloat,
+            m.islandGap,m.islandAppGap,d.longHeld,physical};
         m.contextPin=m.pillDesk=0;
         m.islandFloat=m.islandAppFloat=1;m.islandGap=m.islandAppGap=40;
         d.desk->Want(false,d.mon,true);
         d.ShowIsland();
         CHECK(d.longHeld&&d.desk->Up());
         d.SyncStay(); // the primary strip relinquishes its input region
+        CHECK(d.desk->Screen()==d.mon);
         RECT strip{};CHECK(GetWindowRect(d.hwnd,&strip));
-        POINT gap{(strip.left+strip.right)/2,d.monitor.top+(LONG)std::lround(20*d.nativeDpiScale)};
-        CHECK(SetCursorPos(gap.x,gap.y));
-        CHECK(!d.desk->MouseOn()&&d.desk->MouseApproaching()&&!d.MouseIn());
-        // Drive the real long-pill timer with the cursor in the air gap.
-        SendMessageW(d.hwnd,WM_TIMER,Drawer::kLongTimer,0);
+        POINT gap{},away{};
+        CHECK(IslandChecks::FloatingGap(*d.desk,strip,gap,away));
+        auto move=[&](POINT point){
+            if(!SetCursorPos(point.x,point.y))return false;
+            POINT actual{};
+            if(!GetCursorPos(&actual))return false;
+            const bool reached=actual.x==point.x&&actual.y==point.y;
+            if(!reached)printf("Floating reveal cursor readback mismatch: dx=%ld dy=%ld (desktop input/clip interference)\n",
+                actual.x-point.x,actual.y-point.y);
+            return reached;
+        };
+        // The usual native test uses exact screen points rather than moving
+        // the global pointer, which can be clipped by another desktop owner.
+        // An explicit diagnostic mode still exercises real cursor acquisition.
+        if(physical)CHECK(move(gap));
+        const auto bodyAt=[&](POINT point){return physical?d.desk->MouseOn():d.desk->MouseOnAt(point);};
+        const auto approachAt=[&](POINT point){return physical?d.desk->MouseApproaching():d.desk->MouseApproachingAt(point);};
+        const auto stripAt=[&](POINT point){return physical?d.MouseIn():d.MouseInAt(point);};
+        const auto tickAt=[&](POINT point){
+            if(physical)SendMessageW(d.hwnd,WM_TIMER,Drawer::kLongTimer,0);
+            else d.LongRevealAt(point,true); // exact same production timer decision
+        };
+        const bool body=bodyAt(gap),approach=approachAt(gap),stripOwns=stripAt(gap);
+        printf("Floating reveal %s air-gap predicates: body=%d approach=%d strip=%d\n",
+            physical?"physical cursor":"explicit screen point",body,approach,stripOwns);
+        CHECK(!body);
+        CHECK(approach);
+        CHECK(!stripOwns);
+        tickAt(gap);
         CHECK(d.longHeld&&d.desk->Up()&&WindowFromPoint(gap)!=d.desk->Window());
-        CHECK(SetCursorPos(gap.x,d.monitor.bottom-4));
-        SendMessageW(d.hwnd,WM_TIMER,Drawer::kLongTimer,0);
+        if(physical)CHECK(move(away));
+        CHECK(!bodyAt(away)&&!approachAt(away)&&!stripAt(away));
+        tickAt(away);
         CHECK(!d.longHeld&&!d.desk->Up());
-        m.contextPin=pin;m.pillDesk=desktopPin;m.islandFloat=floatDesk;m.islandAppFloat=floatApp;
-        m.islandGap=gapDesk;m.islandAppGap=gapApp;
-        d.desk->Want(false,d.mon,true);d.SyncStay();
-        CHECK(d.desk->Up()&&SetCursorPos(previous.x,previous.y));
+        CHECK(restore.Finish());
         puts("Detached island remains open through the native pointer gap and closes outside");
         return 0;
     }
@@ -5474,13 +5545,95 @@ int Exercise(bool live) {
     puts("Cove native checks passed");
     return 0;
 }
+static int RadioReadOnlyTest() {
+    struct Snapshot {bool wifi=false,bt=false,wifiOn=false,btOn=false,ok=false;};
+    auto query=[] {
+        Snapshot out;
+        std::thread t([&] {
+            try {
+                winrt::init_apartment();
+                using namespace winrt::Windows::Devices::Radios;
+                {
+                    auto entries=Radio::GetRadiosAsync().get();
+                    for(auto const& r:entries) {
+                        if(r.Kind()==RadioKind::WiFi) {
+                            out.wifi=true;
+                            out.wifiOn=out.wifiOn||r.State()==RadioState::On;
+                        } else if(r.Kind()==RadioKind::Bluetooth&&!out.bt) {
+                            out.bt=true;out.btOn=r.State()==RadioState::On;
+                        }
+                    }
+                    out.ok=true;
+                }
+                winrt::uninit_apartment();
+            }catch(...) {}
+        });
+        t.join();return out;
+    };
+    auto expected=query();CHECK(expected.ok&&(expected.wifi||expected.bt));
+    sys::Radios radio;
+    radio.Start(nullptr,0);
+    auto deadline=GetTickCount64()+6000;
+    while((radio.HasWifi()!=expected.wifi||radio.HasBt()!=expected.bt)&&GetTickCount64()<deadline)Sleep(10);
+    auto match=[&](const Snapshot& s) {
+        return s.ok&&radio.HasWifi()==s.wifi&&radio.HasBt()==s.bt&&
+            (!s.wifi||radio.WifiOn()==s.wifiOn)&&(!s.bt||radio.BtOn()==s.btOn);
+    };
+    CHECK(match(expected));
+    for(int i=0;i<30;++i){radio.SetDemand(true);Sleep(5);radio.SetDemand(false);Sleep(5);}
+    radio.SetDemand(true);Sleep(400);
+    CHECK(match(query()));
+    radio.SetDemand(false);Sleep(500);
+    CHECK(match(expected));
+    printf("Radio readonly: startup, 30 rapid reopen cycles, active refresh and closed cache verified. No radio state was changed.\n");
+    return 0;
+}
+namespace sys {
+struct DeskDemandChecks {
+    static int Run() {
+        Desk d; DeskEngine engine;
+        CHECK(!engine.NeedsSessions(d));
+        d.groups.emplace_back();
+        CHECK(!engine.NeedsSessions(d)); // an empty persisted group is not active
+        d.groups[0].muted = true; d.groups[0].ducks=true;
+        CHECK(!engine.NeedsSessions(d)); // no assigned app, no audio effect
+        d.groups[0].apps.push_back(L"synthetic-unassigned-test.exe");
+        CHECK(engine.NeedsSessions(d));
+        d.groups[0].apps.clear();
+        CHECK(!engine.NeedsSessions(d));
+        engine.written.emplace(L"synthetic",0.25f);
+        CHECK(engine.NeedsSessions(d)); engine.written.clear();
+        engine.mutedByUs.insert(L"synthetic");
+        CHECK(engine.NeedsSessions(d)); engine.mutedByUs.clear();
+        engine.routedByUs.insert(L"synthetic");
+        CHECK(engine.NeedsSessions(d)); engine.routedByUs.clear();
+        CHECK(!engine.NeedsSessions(d));
+        printf("Mixer demand policy: passed (empty, assigned, pending cleanup)\n");
+        return 0;
+    }
+};
+}
 int main(int argc, char **argv) {
     HR(OleInitialize(nullptr));
     CHECK(verification::Start());
     CHECK(gfx::Init(L"fonts"));
+    CHECK(sys::DeskDemandChecks::Run()==0);
+    if(argc>1&&strcmp(argv[1],"--mixer-demand")==0){gfx::Shutdown(); OleUninitialize();return 0;}
     int rc=0;
-    if(argc>1&&strcmp(argv[1],"--find-landing")==0)rc=DrawerChecks::FindLandingChecks();
+    if(argc>1&&strcmp(argv[1],"--radio-readonly")==0)rc=RadioReadOnlyTest();
+    else if(argc>1&&strcmp(argv[1],"--find-landing")==0)rc=DrawerChecks::FindLandingChecks();
     else if(argc>1&&strcmp(argv[1],"--find-offscreen")==0)rc=DrawerChecks::FindOffscreen();
+    else if(argc>1&&(strcmp(argv[1],"--floating-reveal")==0||strcmp(argv[1],"--floating-reveal-cursor")==0)){
+        Config cfg;cfg.hideFull=false;cfg.gpuIdleSec=0;
+        auto m=std::make_unique<Model>(cfg);m->newsDue=false;m->tourNext=0;m->contextualIsland=true;
+        m->contextPin=m->pillDesk=1; // independent of the current external foreground
+        auto drawer=std::make_unique<Drawer>(cfg,*m);
+        const int oldHud=m->hud;m->hud=1;
+        CHECK(drawer->Create(GetModuleHandleW(nullptr)));
+        CHECK(DrawerChecks::Anchors(*drawer)==0);
+        m->hud=oldHud;drawer->Welcome();
+        rc=DrawerChecks::FloatingReveal(*drawer,strcmp(argv[1],"--floating-reveal-cursor")==0);
+    }
     else if(argc>1&&strcmp(argv[1],"--internal-completion")==0){
         Config cfg;cfg.hideFull=false;
         auto m=std::make_unique<Model>(cfg);m->newsDue=false;m->tourNext=0;m->contextualIsland=true;

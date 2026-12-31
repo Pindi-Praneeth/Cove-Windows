@@ -675,6 +675,7 @@ void Model::SetLive(bool active, bool processes, bool ping) {
     bool woke = active != panelLive;
     panelLive = active;
     if (woke) {
+        radios.SetDemand(active);
         if (active) CheckTiler(); // installed or removed while it was away
         SyncFaces();
     }
@@ -1492,7 +1493,7 @@ void Model::CloseMixer() {
 void Model::DeskTick(float dt, bool fast) {
     if (!fast && sys::DeskChanged()) desk = sys::LoadDesk(), deskEngine.Forget(); // halobar edited it
     bool engine = !desk.groups.empty() && deskEngine.Claim();
-    bool want = mixerOpen || engine;
+    bool want = mixerOpen || (engine && deskEngine.NeedsSessions(desk)); // empty saved groups alone do not need audio-session enumeration
     if (want && !mixer.IsOpen()) mixer.Open();
     else if (!want && mixer.IsOpen()) mixer.Close();
     if (!mixer.IsOpen()) return;

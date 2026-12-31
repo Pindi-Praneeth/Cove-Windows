@@ -20,9 +20,9 @@
   <a href="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml"><img alt="Windows CI status" src="https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml/badge.svg?branch=main"></a>
 </p>
 
-> **0.5.44** · [Windows releases](https://github.com/Pindi-Praneeth/Cove-Windows/releases) · unsigned x64, optional per-user installer, corresponding source and checksums.
+> **0.5.49** · [Windows releases](https://github.com/Pindi-Praneeth/Cove-Windows/releases) · unsigned x64, optional per-user installer, corresponding source and checksums.
 
-[What changed](CHANGELOG-0.5.44.md) · [Measured search and idle benchmarks](docs/benchmarks/0.5.44/REPORT.md). Warm application results reached 0.45 ms median in the production worker benchmark on one laptop; file results and full UI presentation are separate measurements.
+[What changed](CHANGELOG-0.5.49.md) · [New performance measurements](docs/benchmarks/0.5.49/REPORT.md) · [Search benchmark](docs/benchmarks/0.5.44/REPORT.md). The fast 0.5.44 search is retained; 0.5.49 improves demand-driven resource usage, Shelf loading and floating-island reliability.
 
 <p align="center">
   <img src="docs/screenshots/02-focus-over-editor.png" alt="Cove's focus timer and quick actions over a sample VS Code workspace" width="100%">
@@ -87,10 +87,10 @@ Keep Cove visible as a small island, open it when you need more, or use independ
 
 | Link | Purpose |
 | --- | --- |
-| [0.5.31 RC downloads](https://github.com/Pindi-Praneeth/Cove-Windows/releases/tag/v0.5.31-rc) | Portable ZIP, optional installer ZIP, source archive, checksums and release notes |
+| [0.5.49 downloads](https://github.com/Pindi-Praneeth/Cove-Windows/releases/tag/v0.5.49) | Portable ZIP, optional installer ZIP, source archive, checksums and release notes |
 | [Windows CI](https://github.com/Pindi-Praneeth/Cove-Windows/actions/workflows/cove-windows.yml) | Build and regression verification |
-| [0.5.31 RC validation and performance reports](https://github.com/Pindi-Praneeth/Cove-Windows/releases/tag/v0.5.31-rc) | Exact release evidence and limitations; [0.5.30 RC baseline](docs/release-verification.md) |
-| [Candidate changelog](CHANGELOG-0.5.31.md) | Versioned changes for this candidate |
+| [0.5.49 validation and performance reports](https://github.com/Pindi-Praneeth/Cove-Windows/releases/tag/v0.5.49) | Exact release evidence and limitations; [0.5.30 RC baseline](docs/release-verification.md) |
+| [Release changelog](CHANGELOG-0.5.49.md) | Versioned changes |
 
 Cove is built for **Windows 11 x64**. This release is unsigned. Download from the official repository, verify the published SHA-256 checksum and keep your previous version for rollback. Do not disable Windows security features.
 

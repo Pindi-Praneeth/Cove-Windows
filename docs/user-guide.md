@@ -1,6 +1,6 @@
 # Cove user guide
 
-Applies to Cove 0.5.44. Timer and focus completion notices follow the island’s attached or detached presentation; Windows remains the fallback when Cove cannot show a notice. [Manual acceptance checklist](0.5.26-acceptance.md) and [README](../README.md) distinguish verified functionality from physical-device acceptance.
+Applies to Cove 0.5.49. Timer and focus completion notices follow the island’s attached or detached presentation; Windows remains the fallback when Cove cannot show a notice. [Manual acceptance checklist](0.5.26-acceptance.md) and [README](../README.md) distinguish verified functionality from physical-device acceptance.
 
 ## Open and customize
 
@@ -77,3 +77,6 @@ Internal editor Save and Done keep the drawer open. Outside activation and expli
 
 ## 0.5.44
 Search publishes warm app and settings results before completing file search. The final ordering and cancellation rules remain the same. See the [benchmarks](benchmarks/0.5.44/REPORT.md). Long-press navigation to reorder; Clipboard opens first in Shelf. Quick notes belong to Now.
+
+## 0.5.49
+The fast Search behavior is unchanged. Shelf loading, resource demand and floating island reliability are improved. The standard snip path remains the default. See [release notes](../CHANGELOG-0.5.49.md).

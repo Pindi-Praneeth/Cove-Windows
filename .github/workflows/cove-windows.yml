@@ -38,15 +38,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish-044:
+  publish-049:
     needs: build-test-package
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build-test-package.outputs.version == '0.5.44'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build-test-package.outputs.version == '0.5.49'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       actions: read
     steps:
-      - name: Publish verified 0.5.44 once
+      - name: Publish verified 0.5.49 once
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -59,14 +59,14 @@ jobs:
           cd "$art"
           tr -d '\r' < SHA256SUMS.txt > "$RUNNER_TEMP/cove-sums.txt"
           sha256sum --check "$RUNNER_TEMP/cove-sums.txt"
-          test -f "Cove-0.5.44-${GITHUB_SHA:0:12}-win-x64.zip"
+          test -f "Cove-0.5.49-${GITHUB_SHA:0:12}-win-x64.zip"
           for suffix in installer source; do
-            test -f "Cove-0.5.44-${GITHUB_SHA:0:12}-win-x64-$suffix.zip"
+            test -f "Cove-0.5.49-${GITHUB_SHA:0:12}-win-x64-$suffix.zip"
           done
           for asset in BENCHMARK-REPORT.md BENCHMARK-RESULTS.json BENCHMARK-EVIDENCE.zip RELEASE-NOTES.md PERF-REPORT.json VALIDATION.txt; do test -s "$asset"; done
-          if gh release view v0.5.44 >/dev/null 2>&1; then
+          if gh release view v0.5.49 >/dev/null 2>&1; then
             echo "Release already exists; refusing replacement."
             exit 1
           fi
-          gh release create v0.5.44 --target "$GITHUB_SHA" --title "Cove 0.5.44" --notes-file RELEASE-NOTES.md ./*.zip SHA256SUMS.txt PERF-REPORT.json VALIDATION.txt MOTION.csv BENCHMARK-REPORT.md BENCHMARK-RESULTS.json
-          gh release view v0.5.44
+          gh release create v0.5.49 --target "$GITHUB_SHA" --title "Cove 0.5.49" --notes-file RELEASE-NOTES.md ./*.zip SHA256SUMS.txt PERF-REPORT.json VALIDATION.txt MOTION.csv BENCHMARK-REPORT.md BENCHMARK-RESULTS.json
+          gh release view v0.5.49

@@ -12,6 +12,7 @@
 #include "anim.h"
 #include "shelf_ui.h"
 #include "shelf_filter_layout.h"
+#include "shelf_visible_rows.h"
 #include "shelf_provenance.h"
 
 using namespace shelfui;
@@ -302,7 +303,8 @@ void Grid(PageCtx& p,const D2D1_RECT_F& bounds,bool live){
             if (y + kHeadH > view.top) c.TextSp(label, Rect(view.left + 4, y + 4, 160, 14), Weight::Medium, 10, t.textLow, 1.4f);
             y += kHeadH;
         }
-        for (size_t k = 0; k < list.size() && alive; ++k) {
+        const auto visible = cove::shelfgrid::VisibleItems(list.size(), static_cast<size_t>(cols), y, ch, kGap, view.top, view.bottom);
+        for (size_t k = visible.first; k < visible.end && alive; ++k) {
             D2D1_RECT_F r = Rect(view.left + (k % cols) * (cw + kGap), y + (k / cols) * (ch + kGap), cw, ch);
             if (r.bottom < view.top || r.top > view.bottom) continue; // out of view: not drawn, not asked for its preview
             if (list[k] < items.size()) alive = Slot(p, r, view, items[list[k]], cardLive, target);

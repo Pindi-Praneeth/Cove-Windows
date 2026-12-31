@@ -155,7 +155,7 @@ bool PowerBtn(PageCtx& p, D2D1_POINT_2F c, int glyph, const wchar_t* label, cons
         fire = h.clicked;
     }
     ui.Name(label, hint);
-    float hover = ui.Smooth(id + 1, h.hover ? 1.0f : 0, 16);
+    float hover = ui.Smooth(id + 1, h.hover ? 1.0f : 0, w::kControlHoverEase);
     const Color action = hold ? sheet::kDanger : t.accent;
     cv.Dot(c, 27, t.cardHi.Mix(t.track, hover));
     cv.Ring(c, 27, t.hairTop.Mix(action.Alpha(0.5f), hold ? 0.18f + 0.82f * hover : hover), 1);
@@ -385,7 +385,7 @@ void WorkTile(PageCtx& p, const D2D1_RECT_F& r) { // every workspace as a chip: 
         D2D1_RECT_F chip = Rect(x, y, kChip, kChip);
         bool on = i == s.current;
         Ui::Hit h = ui.Button(Ui::Id("tl.ws", i), chip);
-        float chov = ui.Smooth(Ui::Id("tl.ws", i + 100), h.hover ? 1.0f : 0, 16);
+        float chov = ui.Smooth(Ui::Id("tl.ws", i + 100), h.hover ? 1.0f : 0, w::kControlHoverEase);
         c.Fill(chip, 9, on ? t.accent : t.track.Mix(t.cardHi, 0.5f * chov));
         std::wstring label = s.list[i].name.size() <= 2 ? s.list[i].name : std::to_wstring(i + 1); // long names show their number here, in full on the pill
         c.Text(label, chip, Weight::Semi, 11.5f, on ? t.onAccent : t.text, Align::Center);
@@ -557,7 +557,7 @@ void QuickTiles(PageCtx& p, D2D1_RECT_F quick) { // the picked tiles; right-clic
     if (ui.RClick(quick)) m.studioAsk = Model::kStudioTiles;
     if (n == 0) { // every tile taken off: a way to bring them back
         Ui::Hit h = ui.Button(Ui::Id("tl.add"), quick);
-        float hover = ui.Smooth(Ui::Id("tl.add", 1), h.hover ? 1.0f : 0, 16);
+        float hover = ui.Smooth(Ui::Id("tl.add", 1), h.hover ? 1.0f : 0, w::kControlHoverEase);
         c.Fill(quick, 18, t.track.Alpha(0.20f + 0.30f * hover));
         c.Stroke(quick, 18, t.accent.Alpha(0.30f + 0.40f * hover), 1);
         D2D1_POINT_2F o = {(quick.left + quick.right) / 2, (quick.top + quick.bottom) / 2 - 10};

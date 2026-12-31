@@ -2,6 +2,8 @@
 // What's on screen, caught at full quality: every monitor at its own resolution in one go, an hdr screen brought down to
 // what the eye saw rather than washed out or blown out, and a window on its own with whatever covers it left out.
 #include <windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
 
 #include <cstdint>
 #include <functional>
@@ -29,6 +31,7 @@ struct Screen {
     HMONITOR mon = nullptr;
     RECT rc{}; // where it sits, in screen pixels
     Picture pic;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> frozenGpu; // optional experiment: owned SDR texture, only until the frozen visual is filled
 };
 
 std::vector<Screen> Screens(bool cursor, bool keepHdr); // every monitor as it is this instant; cursor: the pointer drawn in where it is; keepHdr: Picture::hdr filled too, 8 bytes a pixel only a .jxr has a use for
