@@ -420,7 +420,7 @@ void Material(PageCtx& p, const D2D1_RECT_F& r, bool live) { // six swatches dra
         D2D1_RECT_F q = Rect(x0 + col * (sw + kSwatchGap), in.top + 2 + row * (sh + 24), sw, sh);
         uint32_t id = Ui::Id("set.mat", i);
         Ui::Hit h = live ? ui.Button(id, q) : Ui::Hit{};
-        float on = ui.Smooth(id + 10, picked == i ? 1.0f : 0, 14), hov = ui.Smooth(id + 20, h.hover ? 1.0f : 0, 16);
+        float on = ui.Smooth(id + 10, picked == i ? 1.0f : 0, 14), hov = ui.Smooth(id + 20, h.hover ? 1.0f : 0, w::kControlHoverEase);
         q = Inset(q, -2 * on, -2 * on); // the chosen one lifts
         int mat = i, bg = m.customBg;
         Seed seed = s;
@@ -771,7 +771,7 @@ void FindField(PageCtx& p, const D2D1_RECT_F& r, bool live) { // no box until it
     ui.Name(L"Search settings", m.setQuery);
     if (h.clicked) m.setSearch = true;
     else if (m.setSearch && !typed && ui.In().pressed && !Inside(r, ui.In().mouse)) m.setSearch = false; // a click elsewhere puts an empty search away
-    float hov = ui.Smooth(id + 1, h.hover ? 1.0f : 0, 16), on = ui.Smooth(id + 2, m.setSearch ? 1.0f : 0, 18);
+    float hov = ui.Smooth(id + 1, h.hover ? 1.0f : 0, w::kControlHoverEase), on = ui.Smooth(id + 2, m.setSearch ? 1.0f : 0, 18);
     float rad = Height(r) / 2, fill = (std::max)(hov * 0.5f, on);
     if (fill > 0.002f) c.Fill(r, rad, t.track.Alpha(0.75f * fill));
     if (on > 0.002f) c.Stroke(r, rad, t.accent.Alpha(0.5f * on), 1);
@@ -978,7 +978,7 @@ void QuickSettings(PageCtx& p, float k) {
             const auto box=groupBoxes[i];const auto hit=groupHits[i];
             bool on = i == m.settingsGroup;
             ui.MarkToggle(Ui::Id("cq.group",i),on);
-            if (on || hit.hover) c.Fill(box, 10, on ? t.accent.Alpha(.16f) : t.track);
+            if (on || hit.hover) c.Fill(box, w::ControlRadius(Height(box)), on ? t.accent.Alpha(.16f) : t.track);
             float cy = (box.top + box.bottom) / 2;
             auto fg = on ? t.accentHi : t.text;
             const float labelW=c.Measure(groups[i],Weight::Medium,13);

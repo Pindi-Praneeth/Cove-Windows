@@ -34,12 +34,14 @@ int main(){
     assert(DecodeIcon(*hf,decoded));
     for(const auto& link:Defaults()){
         const auto* bundled=BundledAiMark(Host(link.url));
-        assert((bundled!=nullptr)==(Host(link.url)==L"huggingface.co"));if(bundled){assert(DecodeIcon(*bundled,decoded));assert(!BundledAiMark(Host(link.url),L"i"));}
+        assert((bundled!=nullptr)==(Host(link.url)!=L"chatgpt.com"));if(bundled){assert(DecodeIcon(*bundled,decoded));assert(!BundledAiMark(Host(link.url),L"i"));}
     }
     for(const auto* host:{L"huggingface.co.example.com",L"evil-huggingface.co",L"huggingface.co.evil",L"foo.huggingface.co",
         L"huggingface.co.",L"huggingface.co@evil.com",L"https://huggingface.co",L"huggingface.co:443",L"claude.ai.evil",L"foo.claude.ai",L"grok.com.evil",L"evil-meta.ai"})
         assert(!BundledAiMark(host));
     for(const auto* choice:{L"i",L"g",L"pbad"})assert(!BundledAiMark(L"huggingface.co",choice));
     assert(!BundledAiMark(L"huggingface.co",*hf));
+    assert(OwnerAiNeedsPlate(L"GROK.COM")&&OwnerAiNeedsPlate(L"www.kimi.com"));
+    assert(!OwnerAiNeedsPlate(L"grok.com",L"i")&&!OwnerAiNeedsPlate(L"grok.com.evil")&&!OwnerAiNeedsPlate(L"claude.ai"));
     std::cout<<"Launch icon v1/v2 migration, normalized pixels, bounded PNG/ICO and exact local brand eligibility passed\n";
 }

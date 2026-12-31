@@ -70,8 +70,17 @@ public:
     bool Owner() const { return lock != nullptr; }
     void Tick(Mixer& mix, Desk& d, float dt); // after a Refresh, or a Meter while ducking
     bool NeedsMeter(const Desk& d) const; // ducking listens: meter several times a second
+    bool NeedsSessions(const Desk& d) const {
+        // Keep the engine available for key/profile ownership and pending cleanup.
+        // Only an assigned application or an effect that still needs undoing
+        // justifies enumerating Core Audio sessions while the mixer is closed.
+        if (!written.empty() || !mutedByUs.empty() || !routedByUs.empty()) return true;
+        for (const auto& g : d.groups) if (!g.apps.empty()) return true;
+        return false;
+    }
     void Forget() { written.clear(); }
 private:
+    friend struct DeskDemandChecks;
     HANDLE lock = nullptr;
     float duck = 1, quiet = 0;
     std::map<std::wstring, float> written; // what we last set, to tell our writes from someone else's

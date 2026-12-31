@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cwctype>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sys {
@@ -65,7 +66,7 @@ inline bool LooksSensitive(const std::wstring& text) {
         std::all_of(low.begin()+first,low.begin()+last+1,[](wchar_t ch){return ch>=L'0'&&ch<=L'9';});
 }
 // Never interpret a malformed ID such as "1old" as a reference to collection 1.
-inline uint32_t CollectionId(const std::wstring& value) {
+inline uint32_t CollectionId(std::wstring_view value) {
     uint32_t id=0;
     for (wchar_t ch : value) {
         if (ch<L'0' || ch>L'9') return 0;

@@ -95,8 +95,8 @@ bool ScanBtn(Ui& ui, const Theme& t, const char* idName, const D2D1_RECT_F& r, b
              const wchar_t* stopLabel, bool motion) {
     uint32_t id = Ui::Id(idName);
     Ui::Hit h = enabled ? ui.Button(id, r) : Ui::Hit{};
-    float hover = ui.Smooth(id, h.hover ? 1.0f : 0, 16);
-    float press = ui.Smooth(id + 1, h.down ? 1.0f : 0, 26);
+    float hover = ui.Smooth(id, h.hover ? 1.0f : 0, w::kControlHoverEase);
+    float press = ui.Smooth(id + 1, h.down ? 1.0f : 0, w::kControlPressEase);
     float sc = ui.Smooth(id + 2, scanning ? 1.0f : 0, 12); // morphs primary pill -> ghost pill
     float a = enabled ? 1.0f : 0.4f;
     Canvas& c = ui.C();
@@ -129,7 +129,7 @@ bool ScanBtn(Ui& ui, const Theme& t, const char* idName, const D2D1_RECT_F& r, b
 
 bool Act(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, const wchar_t* label, bool primary, bool busy, bool live) {
     Ui::Hit h = live && !busy ? ui.Button(id, r) : Ui::Hit{}; // no clicks while pending
-    float hover = ui.Smooth(id, h.hover ? 1.0f : 0, 16);
+    float hover = ui.Smooth(id, h.hover ? 1.0f : 0, w::kControlHoverEase);
     float pr = ui.Smooth(id + 1, primary ? 1.0f : 0, 12); // filled accent vs quiet outline
     Canvas& c = ui.C();
     float rad = w::ControlRadius(Height(r));
@@ -320,7 +320,7 @@ bool Knob(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, const wchar
         }
     }
     bool held = ui.IsActive(id) && in.down;
-    float hot = ui.Smooth(id + 1, held || h.hover ? 1.0f : 0, 16);
+    float hot = ui.Smooth(id + 1, held || h.hover ? 1.0f : 0, w::kControlHoverEase);
     float drag = ui.Smooth(id + 2, held ? 1.0f : 0, 18);
     float shown = ui.Smooth(id + 3, anim::Clamp01(v), 13 + 19 * drag); // a jump glides there, then a drag stays under the finger
     c.Text(label, {r.left, r.top, r.right - 70, r.top + kSlideLabelH}, Weight::Regular, 11.5f, t.textDim.Mix(t.text, 0.5f * hot));
@@ -345,7 +345,7 @@ bool PickCard(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& card, int 
     Ui::Hit h = ui.Button(id, card);
     ui.Mark(Ui::Role::Toggle, on);
     ui.Name(name);
-    float hov = ui.Smooth(id + 1, h.hover ? 1.0f : 0, 16), sel = ui.Smooth(id + 2, on ? 1.0f : 0, 16);
+    float hov = ui.Smooth(id + 1, h.hover ? 1.0f : 0, w::kControlHoverEase), sel = ui.Smooth(id + 2, on ? 1.0f : 0, 16);
     c.Fill(card, 16, t.text.Alpha(0.04f + 0.05f * hov));
     if (sel > 0.01f) c.Stroke(card, 16, t.accent.Alpha(0.8f * sel), 1.5f);
     float mid = (card.top + card.bottom) / 2, room = Width(card) - 82;

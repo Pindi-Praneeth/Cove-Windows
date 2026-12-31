@@ -39,7 +39,9 @@ public:
     bool WidgetStudio() const {return studio && Editing() && model.studioKind==Model::kStudioWidgets;}
     bool EditorOwnsScreen() const { return Editing()&&!entryPending&&!studioOpening; }
     bool MouseOn() const; // the cursor is inside the visible region
+    bool MouseOnAt(POINT point) const; // point on the actual native region
     bool MouseApproaching() const; // floating island's edge-to-body corridor, never a hit target
+    bool MouseApproachingAt(POINT point,bool cursorKnown=true) const;
     RECT Spot(HMONITOR on); // where it sits, in screen pixels
     void Second(); // what it shows may have changed
     void MediaChanged() { if(wantUp&&!Editing())Watch(); }

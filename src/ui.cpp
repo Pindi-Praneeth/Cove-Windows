@@ -364,7 +364,7 @@ bool IconBtn(Ui& ui, const Theme& t, uint32_t id, D2D1_POINT_2F c, float size, i
     Ui::Hit h = enabled ? ui.Button(id, r) : Ui::Hit{}; // disabled: no hit registered
     float hover = ui.Smooth(id, h.down ? 1.0f : (h.hover ? 0.6f : 0), 18);
     if (hover > 0.001f) ui.C().Dot(c, size / 2, t.text.Alpha(0.09f * hover));
-    float press = ui.Smooth(id + 1, h.down ? 0.88f : 1.0f, 26); // id+1: separate anim slot, shrink on press
+    float press = ui.Smooth(id + 1, h.down ? 0.88f : 1.0f, kControlPressEase); // id+1: separate anim slot, shrink on press
     Color ink = !enabled ? t.textLow.Alpha(0.6f) : (lit ? t.accent : t.text);
     MotionIcon(ui.C(),glyph,c,iconPx*press,ink,lit,IconCue(ui,glyph,id,h.clicked));
     return h.clicked;
@@ -374,7 +374,7 @@ bool PlayBtn(Ui& ui, const Theme& t, uint32_t id, D2D1_POINT_2F c, float size, b
     D2D1_RECT_F r = {c.x - size / 2, c.y - size / 2, c.x + size / 2, c.y + size / 2};
     Ui::Hit h = enabled ? ui.Button(id, r) : Ui::Hit{};
     float hover = ui.Smooth(id, h.hover ? 1.0f : 0, 14);
-    float press = ui.Smooth(id + 1, h.down ? 0.9f : 1.0f, 26);
+    float press = ui.Smooth(id + 1, h.down ? 0.9f : 1.0f, kControlPressEase);
     float mode = ui.Smooth(id + 2, playing ? 1.0f : 0, 14); // 0 = play icon, 1 = pause icon
     Canvas& cv = ui.C();
     float rad = size / 2 * press;
@@ -391,8 +391,8 @@ bool Tile(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, int glyph, 
           const std::wstring& detail, bool on, bool enabled) {
     Ui::Hit h = enabled ? ui.Button(id, r) : Ui::Hit{};
     float lit = ui.Smooth(id, on ? 1.0f : 0, 12);
-    float hover = ui.Smooth(id + 1, h.hover ? 1.0f : 0, 16);
-    float press = ui.Smooth(id + 2, h.down ? 1.0f : 0, 26);
+    float hover = ui.Smooth(id + 1, h.hover ? 1.0f : 0, kControlHoverEase);
+    float press = ui.Smooth(id + 2, h.down ? 1.0f : 0, kControlPressEase);
     Canvas& c = ui.C();
     D2D1_RECT_F body = Inset(r, 1.5f * press, 1.5f * press); // sink slightly when pressed
     if (lit > 0.001f) c.Fill(Inset(body, -3, -3), 21, t.accent.Alpha(0.10f * lit)); // outer glow when on
@@ -435,7 +435,7 @@ bool Pill(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, int glyph, 
     float shown = ui.Smooth(id, value, changed ? 40.0f : 14.0f); // follow drag tightly, ease external changes
     bool hovered = Inside(r, ui.In().mouse) || ui.IsActive(id); // stay lit while dragging outside
     float glow = ui.Smooth(id + 3, hovered ? 1.0f : 0, 14);
-    float iconHover = ui.Smooth(id + 4, iconHit.hover ? 1.0f : 0, 16);
+    float iconHover = ui.Smooth(id + 4, iconHit.hover ? 1.0f : 0, kControlHoverEase);
 
     Canvas& c = ui.C();
     float cy = (r.top + r.bottom) / 2;
@@ -566,7 +566,7 @@ bool Chip(Ui& ui, const Theme& t, uint32_t id, const D2D1_RECT_F& r, const std::
     Ui::Hit h = ui.Button(id, r);
     ui.Mark(Ui::Role::Toggle, selected);
     float sel = ui.Smooth(id, selected ? 1.0f : 0, 14);
-    float hover = ui.Smooth(id + 1, h.hover ? 1.0f : 0, 16);
+    float hover = ui.Smooth(id + 1, h.hover ? 1.0f : 0, kControlHoverEase);
     Canvas& c = ui.C();
     float rad = ControlRadius(Height(r)); // compact utility button; the island itself retains its signature shape
     c.Fill(r, rad, t.cardHi.Mix(t.track, hover * 0.6f));
@@ -595,7 +595,7 @@ bool Switch(Ui& ui, const Theme& t, uint32_t id, D2D1_POINT_2F c, bool on, bool 
     Ui::Hit h = enabled ? ui.Button(id, r) : Ui::Hit{};
     if (enabled) ui.Mark(Ui::Role::Toggle, on);
     float k = ui.Smooth(id, on ? 1.0f : 0, 18); // knob travel 0..1
-    float hover = ui.Smooth(id + 1, h.hover ? 1.0f : 0, 16);
+    float hover = ui.Smooth(id + 1, h.hover ? 1.0f : 0, kControlHoverEase);
     float a = enabled ? 1.0f : 0.4f;
     Canvas& cv = ui.C();
     cv.Fill(r, kHalfH, t.track.Mix(t.accent, k).Alpha(a));

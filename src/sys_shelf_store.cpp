@@ -4,6 +4,7 @@
 #include "shelf_impl.h"
 #include "shelf_provenance.h"
 #include "shelf_serialize_escape.h"
+#include "shelf_parse_spans.h"
 
 #include <dpapi.h>
 #include <objbase.h>
@@ -52,39 +53,8 @@ constexpr int64_t kUnixDiff = 11644473600LL; // seconds from 1601 to 1970
 
 DATA_BLOB Salt() { return {(DWORD)(sizeof(kSalt) - 1), (BYTE*)kSalt}; }
 
-std::wstring Unescape(const std::wstring& s) {
-    std::wstring o;
-    o.reserve(s.size());
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] != L'\\' || i + 1 == s.size()) {
-            o += s[i];
-            continue;
-        }
-        wchar_t e = s[++i];
-        o += e == L'n' ? L'\n' : e == L'r' ? L'\r' : e == L't' ? L'\t' : e;
-    }
-    return o;
-}
-
-std::vector<std::wstring> Fields(const std::wstring& line) {
-    std::vector<std::wstring> f;
-    for (size_t at = 0;;) {
-        size_t end = line.find(L'\t', at);
-        f.push_back(line.substr(at, end == std::wstring::npos ? std::wstring::npos : end - at));
-        if (end == std::wstring::npos) return f;
-        at = end + 1;
-    }
-}
-
-template <class Fn>
-void Lines(const std::wstring& all, Fn fn) {
-    for (size_t at = 0; at < all.size();) {
-        size_t end = all.find(L'\n', at);
-        if (end == std::wstring::npos) end = all.size();
-        fn(all.substr(at, end - at));
-        at = end + 1;
-    }
-}
+using shelfparse::Lines;
+using shelfparse::Unescape;
 
 ComPtr<IWICImagingFactory> Wic() { // per call: the worker and the ui thread each make their own
     ComPtr<IWICImagingFactory> f;
@@ -764,24 +734,24 @@ bool Parse(const std::wstring& body, std::vector<ShelfItem>& out, std::vector<Sh
     if (end && body[end-1]==L'\r') --end;
     if (body.compare(0,end,kHeader)!=0) return false;
     bool first = true;
-    Lines(body, [&](const std::wstring& line) {
+    Lines(body, [&](const std::wstring_view line) {
         if (first) {
             first = false;
             return;
         }
-        std::vector<std::wstring> f = Fields(line);
+        const auto f = shelfparse::Split(line);
         if (f[0] == L"I" && f.size() >= 10 && f[9] == kOnward && !out.empty() && out.back().HasFiles()) return; // its files go on
         if (f[0] == L"I" && f.size() >= 8) {
             ShelfItem it;
-            int kind = _wtoi(f[1].c_str());
+            int kind = _wtoi(std::wstring(f[1]).c_str());
             it.kind = kind >= 0 && kind < (int)ShelfKind::kCount ? (ShelfKind)kind : ShelfKind::Text;
             it.pinned = f[2] == L"p";
-            it.count = (std::max)(1, _wtoi(f[3].c_str()));
-            it.at = _wtoi64(f[4].c_str());
-            it.rgb = (uint32_t)wcstoul(f[5].c_str(), nullptr, 16) & 0xFFFFFF;
+            it.count = (std::max)(1, _wtoi(std::wstring(f[3]).c_str()));
+            it.at = _wtoi64(std::wstring(f[4]).c_str());
+            it.rgb = (uint32_t)wcstoul(std::wstring(f[5]).c_str(), nullptr, 16) & 0xFFFFFF;
             it.note = Unescape(f[6]).substr(0, Shelf::kNoteMax);
             it.text = Unescape(f[7]);
-            if (f.size() >= 9 && !f[8].empty()) Attach(it, f[8]);
+            if (f.size() >= 9 && !f[8].empty()) Attach(it, std::wstring(f[8]));
             if(f.size()>=12&&f[9]==L"M"){
                 it.collection=shelfmeta::CollectionId(f[10]);
                 it.sourceApp=shelfmeta::Source(Unescape(f[11]));
@@ -798,7 +768,7 @@ bool Parse(const std::wstring& body, std::vector<ShelfItem>& out, std::vector<Sh
             ShelfFile sf;
             sf.dir = f[1].find(L'd') != std::wstring::npos;
             sf.owned = f[1].find(L'o') != std::wstring::npos;
-            sf.hash = wcstoull(f[2].c_str(), nullptr, 16);
+            sf.hash = wcstoull(std::wstring(f[2]).c_str(), nullptr, 16);
             sf.name = Unescape(f[3]);
             sf.path = Unescape(f[4]);
             if (sf.owned) {
@@ -815,12 +785,12 @@ bool Parse(const std::wstring& body, std::vector<ShelfItem>& out, std::vector<Sh
 }
 
 void ParseOld(const std::wstring& body, std::vector<ShelfItem>& out) {
-    Lines(body, [&](const std::wstring& line) {
+    Lines(body, [&](const std::wstring_view line) {
         if (line.size() < 3 || line[1] != L'\t') return;
         ShelfItem it;
         if (line[0] == L'F') {
             ShelfFile sf;
-            sf.path = line.substr(2);
+            sf.path.assign(line.substr(2));
             sf.name = PathFindFileNameW(sf.path.c_str());
             it.files.push_back(std::move(sf));
         } else if (line[0] == L'T') {
@@ -917,15 +887,34 @@ void Shelf::Load() {
         news = L"Saved shelf unavailable. Storage paused";
         return;
     }
-    if ((exists || whole) && (!whole || !shelfio::Unprotect(blob, plain) || !shelfio::Parse(shelfio::Wide(plain), got, &collections) ||
-        shelfio::Utf8(shelfio::Serialize(got, collections)) != plain)) { // its images stay too: they may be what someone wants back
-        collections.clear();
-        asideDue = !SetAside(dat);
-        news = L"The saved shelf couldn't be read. It was set aside, not deleted";
-        return;
+    if (exists || whole) {
+        bool valid = false;
+        if (whole && shelfio::Unprotect(blob, plain)) {
+            std::string().swap(blob); // ciphertext no longer needed; don't hold it while parsing
+            {
+                auto decoded = shelfio::Wide(plain);
+                valid = shelfio::Parse(decoded, got, &collections);
+                SecureZeroMemory(decoded.data(), decoded.size() * sizeof(wchar_t));
+            } // decoded buffer and field views are gone before canonical validation
+            if (valid) {
+                auto canonical = shelfio::Serialize(got, collections);
+                auto bytes = shelfio::Utf8(canonical);
+                valid = bytes == plain; // identical strict byte-roundtrip rule
+                SecureZeroMemory(canonical.data(), canonical.size() * sizeof(wchar_t));
+                SecureZeroMemory(bytes.data(), bytes.size());
+            }
+        }
+        if (!valid) { // its images stay too: they may be what someone wants back
+            SecureZeroMemory(plain.data(), plain.size());
+            collections.clear();
+            asideDue = !SetAside(dat);
+            news = L"The saved shelf couldn't be read. It was set aside, not deleted";
+            return;
+        }
     }
     if (whole) {
         SecureZeroMemory(plain.data(), plain.size());
+        std::string().swap(plain);
         if (Newer(dat, dir + kOldName)) safefile::Remove(dir + kOldName); // moved over, but the app ended before its plain text went
     } else if (shelfio::ReadAll(dir + kOldName, blob, kOldMax)) {
         shelfio::ParseOld(shelfio::Wide(blob), got); // the plain shelf of before, moved over once

@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include <string_view>
+#include "launch_user_marks.h"
 
 namespace cove::launch {
 // Hugging Face official artwork provided for use in projects.
@@ -9,6 +10,7 @@ namespace cove::launch {
 // no traced/redrawn paths, tinting or runtime download.
 inline const std::wstring* BundledAiMark(std::wstring_view host,std::wstring_view choice={}) {
     if(!choice.empty())return nullptr; // explicit local custom selection always wins
+    if(const auto* user=OwnerAiMark(host))return user;
     constexpr std::wstring_view approved=L"huggingface.co";
     constexpr std::wstring_view approvedWww=L"www.huggingface.co";
     const auto equal=[host](std::wstring_view allowed){

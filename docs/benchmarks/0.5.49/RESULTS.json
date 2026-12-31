@@ -1,0 +1,15 @@
+{
+  "version": "0.5.49",
+  "scope": "Private predecessor experiments, separately measured; public CI distinct.",
+  "experiments": [
+    {"name":"idle-context-switches-per-second","baseline_version":"0.5.44","candidate_version":"0.5.46","baseline":819.3,"candidate":14.86},
+    {"name":"idle-private-commit-MiB","baseline":37.51,"candidate":37.32},
+    {"name":"shelf-1000-peak-private-commit-MiB","baseline":42.58,"candidate":30.72},
+    {"name":"shelf-parse-ms","baseline":13.87,"candidate":10.98},
+    {"name":"WIC-JPEG-decode-ms","baseline":46.82,"candidate":42.73,"pixel_parity":true},
+    {"name":"empty-mixer-group-context-switches-per-second","baseline":48.93,"candidate":5.00},
+    {"name":"synthetic-visible-row-geometry-items","baseline":20000000,"candidate":153376},
+    {"name":"synthetic-overlay-first-frame-ms","baseline_trials":[211.79,120.80,123.06,120.12,123.14],"candidate_trials":[41.83,31.65,38.10,42.77,33.54],"baseline_median":123.06,"candidate_median":38.10,"gpu_optional":true,"actual_acquisition_verified":false}
+  ],
+  "battery_measured":false
+}

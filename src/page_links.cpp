@@ -45,7 +45,9 @@ void LinkMark(Canvas& c,const Theme& t,R mark,std::wstring_view name,const std::
     // globe or local image never gets overridden by a bundled mark.
     if(const auto* token=cove::launch::BundledAiMark(host,icon))
         if(auto* markImage=cove::launch::art::Bitmap(c,*token)){
-            c.Image(markImage,mark,0.f);
+            const bool plate=theme::Luma(t.card)<.2f&&cove::launch::OwnerAiNeedsPlate(host,icon);
+            if(plate){c.Fill(mark,7,Color::Rgb(0xF2F2F2));c.Image(markImage,Inset(mark,3.f,3.f),0.f);}
+            else c.Image(markImage,mark,0.f);
             return;
         }
     const float cy=(mark.top+mark.bottom)/2,center=(mark.left+mark.right)/2;

@@ -1668,7 +1668,8 @@ static void Search(PageCtx &p) {
             const auto& link=m.coveFindWebIdentities[row.source];
             ID2D1Bitmap* logo=launch::art::Bitmap(c,link.icon);
             if(!logo)if(const auto* mark=launch::BundledAiMark(launch::Host(link.url),link.icon))logo=launch::art::Bitmap(c,*mark);
-            if(Row(p,800+row.key.id,box,glyph::OpenNew,link.name,L"Website shortcut",selected,&hit,logo))chosen=i;
+            const bool plate=theme::Luma(t.card)<.2f&&launch::OwnerAiNeedsPlate(launch::Host(link.url),link.icon);
+            if(Row(p,800+row.key.id,box,glyph::OpenNew,link.name,L"Website shortcut",selected,&hit,logo,plate))chosen=i;
         }else if(!row.external){
             const auto& a=list[row.source];
             if(Row(p,800+a.cmd,box,a.cmd==Settings?find_visual::CoveSetting().icon:a.icon,a.name,a.detail,selected,&hit))chosen=i;

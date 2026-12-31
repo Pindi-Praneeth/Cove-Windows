@@ -184,25 +184,46 @@ ShotOverlay::ShotOverlay(std::vector<sys::grab::Screen> screens, int u, int m, b
         wc.lpszClassName = kClass;
         return RegisterClassExW(&wc) != 0;
     }();
-    if (!registered || screens.empty() || !MakeDev()) return;
+    if (!registered || screens.empty()) return;
+    ComPtr<ID3D11Device> shared;
+    if (screens.size() == 1 && screens.front().frozenGpu) screens.front().frozenGpu->GetDevice(&shared);
+    else for (auto& s : screens) s.frozenGpu.Reset();
+    if (!MakeDev(shared.Get())) {
+        if (!shared || !MakeDev()) return;
+        screens.front().frozenGpu.Reset();
+        shared.Reset();
+    }
     GetCursorPos(&mouse);
     last = ReadArea();
     const bool reader = sys::ReadNum(L"A11yReader", 1) != 0;
     for (auto& s : screens) {
         Pane p;
-        p.mon = s.mon, p.rc = s.rc, p.pic = std::move(s.pic);
+        p.mon = s.mon, p.rc = s.rc, p.pic = std::move(s.pic), p.frozenGpu = std::move(s.frozenGpu);
         UINT dx = 96, dy = 96;
         p.scale = SUCCEEDED(GetDpiForMonitor(p.mon, MDT_EFFECTIVE_DPI, &dx, &dy)) ? dx / 96.0f : 1.0f;
         panes.push_back(std::move(p));
     }
     FindWindows();
-    for (auto& p : panes)
-        if (!MakePane(p)) {
-            for (auto& q : panes)
-                if (q.hwnd) DestroyWindow(q.hwnd), q.hwnd = nullptr;
-            panes.clear();
-            return;
+    for (auto& p : panes) {
+        if (MakePane(p)) continue;
+        // If the experiment's device or composition path fails, retry unchanged CPU upload.
+        // Only one monitor is admitted, so no other pane has been constructed yet.
+        if (shared) {
+            Pane retry;
+            retry.mon = p.mon, retry.rc = p.rc, retry.scale = p.scale, retry.pic = std::move(p.pic);
+            if (p.wait) CloseHandle(p.wait);
+            if (p.hwnd) DestroyWindow(p.hwnd);
+            p = std::move(retry);
+            shared.Reset();
+            if (MakeDev() && MakePane(p)) continue;
         }
+        for (auto& q : panes) {
+            if (q.hwnd) DestroyWindow(q.hwnd), q.hwnd = nullptr;
+            if (q.wait) CloseHandle(q.wait), q.wait = nullptr;
+        }
+        panes.clear();
+        return;
+    }
     for (auto& p : panes) {
         p.access = std::make_unique<Access>();
         p.access->Attach(p.hwnd, L"Cove capture");
@@ -229,10 +250,13 @@ ShotOverlay::~ShotOverlay() {
     if (d3d) gfx::Settle(d3d.Get());
 }
 
-bool ShotOverlay::MakeDev() {
+bool ShotOverlay::MakeDev(ID3D11Device* shared) {
     ComPtr<IDXGIDevice> dxgi;
     ComPtr<ID2D1Device> device;
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr)) ||
+    canvas.reset();
+    ctx.Reset(), dcomp.Reset(), d3d.Reset();
+    if (shared) d3d = shared;
+    if ((!d3d && FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr))) ||
         FAILED(d3d.As(&dxgi)) || FAILED(gfx::D2D()->CreateDevice(dxgi.Get(), &device)) || FAILED(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &ctx)) ||
         FAILED(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&dcomp))))
         return false;
@@ -284,7 +308,16 @@ bool ShotOverlay::Freeze(Pane& p) { // one buffer, filled once: it costs half of
     if (FAILED(p.frozen->BeginDraw(nullptr, IID_PPV_ARGS(&tex), &at))) return false;
     d3d->GetImmediateContext(&now);
     const D3D11_BOX box = {(UINT)at.x, (UINT)at.y, 0, (UINT)at.x + p.pic.w, (UINT)at.y + p.pic.h, 1};
-    now->UpdateSubresource(tex.Get(), 0, &box, p.pic.px.data(), p.pic.w * 4, 0);
+    D3D11_TEXTURE2D_DESC dst{};
+    tex->GetDesc(&dst);
+    if (p.frozenGpu && dst.Format == DXGI_FORMAT_B8G8R8A8_UNORM && dst.SampleDesc.Count == 1 &&
+        box.right <= dst.Width && box.bottom <= dst.Height) {
+        const D3D11_BOX src{0, 0, 0, p.pic.w, p.pic.h, 1};
+        now->CopySubresourceRegion(tex.Get(), 0, box.left, box.top, 0, p.frozenGpu.Get(), 0, &src);
+    } else {
+        now->UpdateSubresource(tex.Get(), 0, &box, p.pic.px.data(), p.pic.w * 4, 0);
+    }
+    p.frozenGpu.Reset(); // no extra VRAM retained once the frozen DComp surface is populated
     return SUCCEEDED(p.frozen->EndDraw());
 }
 

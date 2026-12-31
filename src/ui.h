@@ -8,6 +8,7 @@
 #include "gfx.h"
 #include "theme.h"
 #include "icon_motion.h"
+#include "control_component_policy.h"
 
 struct Input {
     D2D1_POINT_2F mouse = {-1e6f, -1e6f}; // far offscreen = no hover
@@ -146,8 +147,11 @@ void Card(Ui& ui, const Theme& t, const D2D1_RECT_F& r, float radius = 22);
 // everything that floats over a page, menus and tips alike, comes in, sits and highlights the same way
 constexpr float kPopRadius = 14; // a menu's corners; a one-line tip is a pill instead
 constexpr float kPopFade = 20; // how fast a menu or a tip comes in
-constexpr float kControlRadius = 8;
-inline float ControlRadius(float h){return (std::min)(kControlRadius,h*.5f);}
+constexpr float kControlRadius = cove::control_component::kRadius;
+inline constexpr float ControlRadius(float h){return cove::control_component::Radius(h);}
+inline constexpr float kControlHoverEase = cove::control_component::kHoverEase;
+inline constexpr float kControlPressEase = cove::control_component::kPressEase;
+inline constexpr float kCardHoverEase = cove::control_component::kCardHoverEase;
 inline float ControlInset(float width){return (std::min)(kSpace8,width*.18f);}
 constexpr float kRowRadius = 9; // a menu row's highlight
 constexpr float kRowFade = 20; // and how fast that highlight comes and goes

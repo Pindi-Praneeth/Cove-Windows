@@ -117,7 +117,7 @@ void Player(PageCtx& p, const D2D1_RECT_F& r) {
         if (enabled&&grow > 0.01f) c.Dot({w::ThumbAt(tx, x1, 5.5f, f), y}, 5.5f * grow, t.accentHi);
     }
     Ui::Hit card = ui.Button(Ui::Id("ov.card"), r); // last, so the buttons and the bar above keep their own clicks
-    float lift = ui.Smooth(Ui::Id("ov.card", 1), card.hover ? 1.0f : 0, 14);
+    float lift = ui.Smooth(Ui::Id("ov.card", 1), card.hover ? 1.0f : 0, w::kCardHoverEase);
     if (lift > 0.01f) c.Stroke(r, 22, t.accent.Alpha(0.30f * lift), 1.5f); // the whole card is a way to the media page
     if (card.clicked) p.wantPage = 1; // the media page
 }
@@ -131,7 +131,7 @@ void WxCard(PageCtx& p, const D2D1_RECT_F& r) {
     const bool attributed=p.m.WeatherOn() && wx.valid;
     if (attributed) weather_credit::Link(ui, Ui::Id("ov.weather.credit"), Rect(r.left+12,r.bottom-16,Width(r)-24,14), t.textDim, !arranging,10.f,Align::Right);
     Ui::Hit open = ui.Button(Ui::Id("ov.wx"), attributed ? D2D1_RECT_F{r.left,r.top,r.right,r.bottom-16} : r); // the card opens the calendar
-    float lift = ui.Smooth(Ui::Id("ov.wx", 1), open.hover ? 1.0f : 0, 14);
+    float lift = ui.Smooth(Ui::Id("ov.wx", 1), open.hover ? 1.0f : 0, w::kCardHoverEase);
     if (lift > 0.01f) c.Stroke(r, 22, t.accent.Alpha(0.30f * lift), 1.5f);
     if (open.clicked) p.m.OpenCal();
     if (!p.m.WeatherOn() || !wx.valid) { // no weather yet: show date instead
@@ -234,7 +234,7 @@ void Stat(PageCtx& p, const D2D1_RECT_F& r, const wchar_t* label, const std::wst
     w::Card(ui, t, r, 20);
     uint32_t id = Ui::Id("ov.stat", page * 8 + (int)label[0]);
     Ui::Hit hit = ui.Button(id, r);
-    float lift = ui.Smooth(id + 1, hit.hover ? 1.0f : 0, 14);
+    float lift = ui.Smooth(id + 1, hit.hover ? 1.0f : 0, w::kCardHoverEase);
     if (lift > 0.01f) c.Stroke(r, 20, t.accent.Alpha(0.30f * lift), 1.5f); // the card is a way to its page
     if (hit.clicked) p.wantPage = page;
     c.TextSp(label, Rect(r.left + 14, r.top + 14, Width(r) - 28, 14), Weight::Medium, 10, t.textLow, 1.4f);
@@ -743,7 +743,7 @@ void DrawHome(PageCtx& p) {
         const auto id=k==Network?Ui::Id("dash.network"):Ui::Id("dash.metric",i);
         const auto hit=p.ui.Button(id,box);
         p.ui.Name(std::wstring(labels[k])+L" — open default performance manager");
-        if(hit.hover)c.Fill(box,8,t.accent.Alpha(.08f));
+        if(hit.hover)c.Fill(box,w::ControlRadius(Height(box)),t.accent.Alpha(.08f));
         c.Icon(icons[k],{box.left+9,box.top+9},14,t.textDim);
         c.Text(labels[k],Rect(box.left+21,box.top,Width(box)-22,18),Weight::Medium,10.5f,t.textDim);
         const auto value=valid?(k==Network?fmt::Rate(h.Last()):w::Pct(h.Last())):L"—";
@@ -793,7 +793,7 @@ void DrawHome(PageCtx& p) {
         if(next!=m.todos.end()&&work.bottom-ty>=66){
             auto row=Rect(wx,ty+35,ww,27);
             auto h=p.ui.Button(Ui::Id("dash.task"),row);p.ui.Name(L"Open Today: "+next->text);
-            if(h.hover)c.Fill(row,7,t.track);
+            if(h.hover)c.Fill(row,w::ControlRadius(Height(row)),t.track);
             c.Icon(glyph::Box,{row.left+10,(row.top+row.bottom)/2},16,t.textDim);
             c.Text(next->text,Rect(row.left+23,row.top,Width(row)-27,Height(row)),Weight::Medium,12,t.text);
             if(h.clicked)p.wantPage=Model::kPgToday;
